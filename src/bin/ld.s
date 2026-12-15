@@ -242,18 +242,21 @@ MODBASE_H   ds    MODMAX
 *-- resumes. sh's $E000 language-card code segment is the one
 *-- caller (docs/SH-SUBSET.md 7.6); its bytes ride in the flat
 *-- image above the low window and SEG_INIT copies them up.
-*-- TWO runs (docs/LOOP-S1.md: the play kernel carries the cold
-*-- segment at $D400 AND the low segment at $1300, each its own
-*-- base): each run has a cursor, a module records which
-*-- run it was named in. A THIRD nonzero -s is a usage error,
-*-- because a base nobody keeps a cursor for would mis-link in
-*-- silence.
+*-- THREE runs (docs/LOOP-S1.md: the play kernel carries the
+*-- cold segment at $D400 AND the low segment at $1300;
+*-- docs/KSPACE3.md adds the boot-once segment at $A400), each
+*-- its own base: each run has a cursor, a module records which
+*-- run it was named in.
+*-- A FOURTH nonzero -s is a usage error, because a base nobody
+*-- keeps a cursor for would mis-link in silence.
 SEGADR      ds    2            ;-s base (0 = never given)
 SEGCUR      ds    2            ;running base inside the run
 SEGADR2     ds    2            ;the SECOND -s base (0 = none)
 SEGCUR2     ds    2            ;running base inside run 2
+SEGADR3     ds    2            ;the THIRD -s base (0 = none)
+SEGCUR3     ds    2            ;running base inside run 3
 SEGON       ds    1            ;run number while -s is on
-SEGFLG      ds    MODMAX       ;per module: 0 flat, 1 or 2 = run
+SEGFLG      ds    MODMAX       ;per module: 0 flat, 1-3 = run
 EXTTAB_L    ds    EXTMAX
 EXTTAB_H    ds    EXTMAX
 *-- the streaming writer's state (ldstream.s)

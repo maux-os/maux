@@ -759,6 +759,8 @@ OPEN_REDIR_AP
             bcs   :seek
             ora   #0
             bmi   :done
+            cmp   #FDST_FILE        ;FIFO-1 Q5: a pipe end
+            bcc   :done             ;has no end to seek to
 :seek       stz   SH_SEEKOFF
             stz   SH_SEEKOFF+1
             stz   SH_SEEKOFF+2

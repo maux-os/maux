@@ -67,7 +67,9 @@
 *   RD_MTIME  2  mod_time, little-endian, RAW
 *   RD_BLOCKS 2 blocks_used, little-endian, RAW (appended in
 *               the old pad so every existing offset is stable)
-*   (3 bytes pad, to RD_SIZE)
+*   RD_AUX    2 aux_type, little-endian (FIFO-1: RD_AUX is what
+*               makes a $F1 file a NODE; synthetic ones zero it)
+*   (1 byte pad, to RD_SIZE)
 *---------------------------------------------------------------
 
 * -- The RD_* offsets moved to inc/readdir.equ: du.s,
@@ -353,6 +355,14 @@ RD_READREAL ldy   RD_DONEFLAG
             ldy   #$24
             lda   (PTR1),y
             ldy   #RD_MTIME+1
+            sta   (PTR0),y
+            ldy   #$1F             ;FIFO-1: aux_type, so a node
+            lda   (PTR1),y         ;($F1/$F1F0, EOF 0) is told
+            ldy   #RD_AUX          ;from any other $F1 file
+            sta   (PTR0),y
+            ldy   #$20
+            lda   (PTR1),y
+            ldy   #RD_AUX+1
             sta   (PTR0),y
 
             inc   RD_ACNT

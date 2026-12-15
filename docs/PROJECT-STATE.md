@@ -230,7 +230,7 @@ detach live in a play-only LOW SEGMENT at `$1300-$1FFF`
 `$FF00` holds a 13-byte host-call trampoline; the image file stays OPEN
 on one kernel pool buffer while mounted. Cost: a hit adds 325 cycles to
 the host's 3,715; flat kernel +61 B (32 B above the floor -- the next
-UNIVERSAL kernel byte needs a stub-image KSPACE stream); KSEG 130 B
+UNIVERSAL kernel byte needs a stub-image KSPACE stream [SUPERSEDED 2026-11-08 by KSPACE2, B1 and KSPACE3: the tightest stub image has 1,283 B -- docs/KSPACE3.md]); KSEG 130 B
 free. Refused at mount: sparse images (S3 densifies), .2mg (S2),
 seedling/sapling, write-protected images, a second mount, and `bye`
 while attached (S4). Measured: ProDOS 2.4 enters block drivers with
@@ -271,7 +271,7 @@ slots stay physical; PRC_GETPFX reverse-maps. The kernel's own `..`
 machinery is gone: sh pops `..` in userland on the virtual text. Cost:
 MAUXPLAY flat headroom 1,079 -> 349 B; MAUXEXPR, the tightest stub
 image, has 7 B below its ceiling, so the next UNIVERSAL kernel byte
-needs a KSPACE-style stream for the stubs. Gates: check-mount (33 rows,
+needs a KSPACE-style stream for the stubs. [SUPERSEDED 2026-11-08 by KSPACE2, B1 and KSPACE3: the tightest stub image has 1,283 B -- docs/KSPACE3.md] Gates: check-mount (33 rows,
 red on the old image), check-volname (no slash-BASIC path literal in live
 files, every boot image's volume is MAUX). Swept at 3f6847a: Mac 132/0,
 box 127/0. Open for the operator (docs/VROOT-NOTES.md "Rulings"): the
@@ -817,3 +817,16 @@ a volume) -- see docs/CD.md's 2026-09-30 addendum and
 docs/DEVFS-NOTES.md for the full trace. Three gate teeth (the Disk ][
 skip in `RD_READROOT`, the case-fold in `RD_FOLD`, the DSSS nibble
 mask in `PRC_DL_BODY`) run red then reverted this session.
+
+## KSPACE3 -- durable kernel room (2026-11-08, branch worktree-agent-a05d3376982a13fbb)
+
+The `$FFxx` page is synthesized (ffstamp.s, -161 B in every image) and
+the play harness's boot-once code runs from BSEG, a fourth trailing
+segment loaded into the idle io_buffer pool at `$A400`
+(docs/KSPACE3.md, docs/KSPACE3-NOTES.md). Measured: MAUXPLAY room to
+its cells 790 -> 2,529 B (22 -> 1,761 B above the 768 B ratchet); the
+tightest stub image (MAUXEDTEST) 1,122 -> 1,283 B (the universal
+budget above the ratchet 354 -> 515 B); harness code in the flat image
+1,689 -> 111 B (`HARNESS_FLAT_MAX` 112). New gates: check-bseg
+(-static in the host sweep), check-ffstamp, check-ffpage; ld grew a
+third `-s` run. Not done here: syscall 27 (KBANK) itself.

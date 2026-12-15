@@ -76,7 +76,9 @@ Generated disk images are never committed.
   runs only its own gate will report green and still be broken.
 - **`make check-all-host`** is the sweep that needs nothing but the
   toolchain -- no emulator, no ROMs. Start here; it is the one that works
-  on a fresh clone.
+  on a fresh clone. Run `make vendor-fowler` once first: three of its
+  gates read the regular-expression test corpus, which is fetched (pinned
+  by hash) and not carried in the tree.
 - **`make check-all`** is the full sweep, and most of it boots a machine.
   Never run a hand-picked subset of it and call that a pass.
 - A test is not a test until you have seen it fail. Plant the defect it is

@@ -38,6 +38,8 @@ import time
 
 from build_play_image import FULL_BLOCKS as VOL_BLOCKS
 from build_play_image import RELEASE_FILE_BLOCKS
+import sane_stage
+import long_gates
 
 
 #: The release disk is build/full.po (docs/FULLDISK.md), a 65,535-block
@@ -61,6 +63,33 @@ def run(*args: str, cwd: Path, text: bool = True) -> str:
         text=text,
     )
     return result.stdout.strip() if text else result.stdout
+
+
+#: Third-party code that ships INSIDE the release disk (as opposed to the
+#: ROMs and vendored media the bundle excludes). Recorded in MANIFEST.json
+#: so a recipient can see, without mounting the disk, exactly what is on it
+#: that is not maux's. Operator ruling 2026-10-21: SANE ships.
+#: docs/DEPENDENCIES.md "Third-party code on the disk" is the prose record.
+THIRD_PARTY = [
+    {
+        "path": "/usr/lib/SANE",
+        "bytes": sane_stage.OUT_LEN,
+        "sha256": sane_stage.OUT_SHA256,
+        "what": "Apple's 6502 SANE floating-point engine (FP6502), relocated "
+                "for the process language card at $E000",
+        "derived_from": {
+            "file": "PLASMA sysfiles/FP6502.CODE",
+            "bytes": sane_stage.IN_LEN,
+            "sha256": sane_stage.IN_SHA256,
+            "identical_to": "Apple A2.AFP.CODE, 24-May-84 (Apple part numbers "
+                            "680-0273/0274/0275, (c) 1984 Apple Computer)",
+        },
+        "terms": "Apple copyright; no grant of redistribution found; shipped "
+                 "on the operator's ruling of 2026-10-21 "
+                 "(learning:01M5DS5HX4SCPTAZJET5W5V4W0)",
+        "record": "docs/DEPENDENCIES.md#third-party-code-on-the-disk",
+    },
+]
 
 
 def sha256(path: Path) -> str:
@@ -264,6 +293,10 @@ def verify_bundle(bundle: Path) -> int:
             problems.append(f"directory is named {name!r} but its manifest "
                             f"({'candidate' if manifest['candidate'] else 'release'}"
                             f", commit {commit[:SHORT_SHA]}) says {want!r}")
+        if manifest.get("third_party") != THIRD_PARTY:
+            problems.append("manifest third_party does not list the shipped "
+                            "third-party code (/usr/lib/SANE) exactly as the "
+                            "packager records it")
         if want is not None:
             for key, suffix in (("boot_image", ".po"),
                                 ("source_archive", "-source.tar.gz")):
@@ -313,6 +346,15 @@ def main() -> int:
     status = run("git", "status", "--porcelain", "--untracked-files=all", cwd=root)
     if status:
         fail("tracked or untracked source-tree changes are present")
+
+    # The long out-of-sweep gates (scripts/long_gates.json) must have current
+    # evidence, STRICT: any trigger path, owned or shared, differing from the
+    # recorded run refuses -- the preflight only warns for shared paths.
+    # `make release-long-gates` runs this same function first, in seconds.
+    red, _stale, _note = long_gates.evaluate(str(root), strict=True)
+    if red:
+        fail("a long out-of-sweep gate has no current evidence "
+             "(scripts/long_gates.json): " + "; ".join(red))
 
     commit = run("git", "rev-parse", "HEAD", cwd=root)
     if CANDIDATE_RE.search(args.version):
@@ -382,6 +424,7 @@ def main() -> int:
             "support_matrix": "SUPPORT.md",
             "known_limitations": "KNOWN-LIMITATIONS.md",
             "roms_included": False,
+            "third_party": THIRD_PARTY,
         }
         (staging / "MANIFEST.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",

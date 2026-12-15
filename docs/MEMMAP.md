@@ -399,6 +399,13 @@ This is a real placement change from the original design's assumption
 that all pipe-related state sits in the annex alongside the PCB array --
 recorded here rather than left implicit.
 
+**Bank-store tables (KBANK, docs/KBANK.md).** `KBS_OWNER[16]` and
+`KBS_ORD[16]`, indexed by BANK NUMBER (valid while the bank list is 2-15),
+plus seven scratch cells, are `ds` in the flat image of the PLAY kernel
+only (`src/kernel/kbstore.s`; the stub twin `kbstores.s` has none). KBSS
+is full to `$0FF0`, so they are real image bytes (39 B), zeroed at boot by
+`KBS_INIT` from `PRC_INIT`.
+
 **Hard limits (machine-checked, `make check-memmap`):**
 
 | limit | value | symbol |
@@ -407,7 +414,7 @@ recorded here rather than left implicit.
 | OFT entries (global) | 16 | `OFT_COUNT` (`inc/mm.annex.equ`, moved here from `src/kernel/process.s` this task) |
 | pipe slots (global) | 8 | `PIPE_COUNT` (sec 2.2 above) |
 | pipe ring size | 256 bytes/slot | `PIPE_RING_SIZE` (sec 2.2 above) |
-| MLI I/O buffers (global) | 6 | `MLI_IOBUF_CNT` (inc/mm.mlibuf.equ; was 4, then 6, then 8 = ProDOS 8's own ceiling, and 6 again since B1 2026-10-21 at `$A000-$B7FF`, docs/B1-NOTES.md) -- one consumed per concurrently-RESIDENT ProDOS file. Since 2026-09-07 a file can be PARKED (closed in ProDOS, reopened at its saved mark on next use) when the pool is empty, so this no longer caps open files -- docs/IOBUF-LENDING.md |
+| MLI I/O buffers (global; the play image stages its boot-once BSEG at `$A400-$AA53` here at boot, idle until the first file open, KSPACE3) | 6 | `MLI_IOBUF_CNT` (inc/mm.mlibuf.equ; was 4, then 6, then 8 = ProDOS 8's own ceiling, and 6 again since B1 2026-10-21 at `$A000-$B7FF`, docs/B1-NOTES.md) -- one consumed per concurrently-RESIDENT ProDOS file. Since 2026-09-07 a file can be PARKED (closed in ProDOS, reopened at its saved mark on next use) when the pool is empty, so this no longer caps open files -- docs/IOBUF-LENDING.md |
 
 Annex LC (`$D000-$FEFF` + bank 0's own `$FFxx`, same 16384-byte shape as
 sec 1.2) is **unallocated** -- not needed by the structures above, kept as
@@ -563,6 +570,14 @@ which is what they used to do.
 
 Exceeding either fails the spawn with `ERR_2BIG`; nothing truncates. Gate:
 `make check-argv`.
+
+**Per-program reuse, by `sh` alone (SH-ARGCOPY, 2026-11-06).** The ABI
+above is unchanged. argv's strings are packed first from `$0300`, then
+envp's, and `sh` is done with envp's strings once ENV_IMPORT has run, so
+`sh` keeps its 512 B history ring at `$0600-$07FF` and enables it only
+when argv's packed strings end at or below `$0600` (768 B). argv itself
+stays where the kernel staged it. docs/SH-ARGCOPY.md has the rule and
+the rows (`make check-shedit`, `lr_*`; the census in `check-modules`).
 
 Two consequences worth stating here rather than rediscovering:
 

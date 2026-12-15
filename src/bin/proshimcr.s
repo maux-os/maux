@@ -28,7 +28,10 @@
 * PS_GATE re-enables LC write after every kernel call because
 * the kernel's MLI bracket leaves the LC write-protected
 * (src/kernel/mli.s) and this code self-modifies its operands.
-* No zero page: the tenant owns all of $00-$FF.
+* No zero page of its own. The tenant owns $00-$FF, EXCEPT
+* that the kernel zeroes $FF on every syscall entry, so
+* PS_ENTRY saves the tenant's $FF in PS_SAVEFF ($BFF0) and
+* PS_EXIT restores it.
 *---------------------------------------------------------------
             lst   off
             xc

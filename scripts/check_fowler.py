@@ -164,7 +164,9 @@ def parse_positions(res):
     return pos
 
 
-def load_fowler(path):
+def load_fowler(path, flag='B'):
+    """flag 'B' = the basic-RE rows (check-fowler); 'E' = the extended-RE
+    rows (check-awk-fowler runs them through awk itself)."""
     cases, skipped = [], []
     last_regex = ''
     src = 'fowler:' + os.path.basename(path)
@@ -182,7 +184,7 @@ def load_fowler(path):
             continue
         if flags[0] in 'CNT0123456789:':  # control lines
             continue
-        if 'B' not in flags:
+        if flag not in flags:
             continue
         if any(c.islower() for c in flags):
             skipped.append((f'{src}:{lineno}', f'mode flag {flags!r}'))

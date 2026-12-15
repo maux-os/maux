@@ -1058,6 +1058,22 @@ def build_cases():
         note='GREP_LINEMAX-1 / exact / +1 selected lines')
     add('grep', [], ['A.B', R('FGBIN')],
         note='dot matches a control-byte payload under high-bit image text')
+    # ---- egrep (EGREP B1): ERE alternation, repeat and anchors against
+    # the host's /usr/bin/egrep on the same FGREP files. Only forms the
+    # BSD and GNU egrep agree on; the native gates (check-egrep and its
+    # siblings) hold the rest against the Fowler/Spencer rows.
+    add('egrep', [], ['alpha|delta', R('FGREP')],
+        note='alternation: the shape grep (BRE) cannot take')
+    add('egrep', ['-c'], ['^(alpha|beta)$', R('FGREP')],
+        note='anchors around a group, counted')
+    add('egrep', ['-n'], ['al+pha?b', R('FGREP')],
+        note='+ and ? on single characters, numbered')
+    add('egrep', ['-v'], ['a{2}|^b', R('FGREP')],
+        note='an interval and an anchored alternative, inverted')
+    add('egrep', ['-i'], ['ALPHA(bet)?$', R('FGREP'), R('FGREP2')],
+        note='-i, an optional group, two operands -> FILE: prefixes')
+    add('egrep', [], ['(alp|gam)ha?'], stdin=R('FGREP'),
+        note='no file operands -> fd 0')
     add('grep', [], ['alpha', M('GNOSUCH'), R('FGREP2')],
         compare='grep_open_continue',
         diverges=[('grep', 'open-failure continuation framing')],
@@ -1890,6 +1906,28 @@ def build_cases():
                "path (order can't diverge with only one line) piped "
                "into xargs's own tokenizer, which sees find -print's "
                'CR-terminated path as ordinary stdin text')
+
+    # -- PIPE-HARDEN round 2 (docs/PIPE-HARDEN-NOTES.md, E12): data far
+    # past the 255-byte ring, through more than one pipe, against the
+    # host's own answer.  FPWEXACT is 46 KB of raw bytes (about 180 ring
+    # fills); FSEDBIG is 64 text lines of irregular length.
+    addsh('pipe-ring-3',
+          f'CAT {IMG_DIR}/FPWEXACT | CAT | WC -c',
+          'cat FPWEXACT | cat | wc -c', compare='wc_fields',
+          diverges=[('wc', 'field padding')],
+          note='three stages, every byte of a many-ring stream counted')
+    addsh('pipe-sort-uniq-wc',
+          f'SORT {IMG_DIR}/FSEDBIG | UNIQ | WC -l',
+          'sort FSEDBIG | uniq | wc -l', compare='wc_fields',
+          diverges=[('wc', 'field padding')],
+          note='sort feeds uniq feeds wc across several ring fills')
+    addsh('pipe-ring-4',
+          f'CAT {IMG_DIR}/FPWEXACT | CAT | CAT | WC -c',
+          'cat FPWEXACT | cat | cat | wc -c', compare='wc_fields',
+          diverges=[('wc', 'field padding')],
+          defect=('sh', 'a pipeline of four stages is refused'),
+          note='the four-stage form PIPE-HARDEN round 2 asked for; sh '
+               'answers `syntax error` (recorded, not hidden)')
 
     # -- $( ) command substitution.
     addsh('subst-1', 'ECHO A$(ECHO B)C', 'echo A$(echo B)C')

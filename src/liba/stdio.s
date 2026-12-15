@@ -141,10 +141,11 @@
                                  ;LCBANK1_RAM) -- read+write
                                  ;(double-read to enable write)
 * LC_KRN_RW: def moved to stdio.equ (REL rule)
-                                 ;owned LC page (mm.hw.equ's
-                                 ;LCBANK2_STORE) read-only/
-                                 ;protected -- the STEADY STATE
-                                 ;every syscall expects
+                                 ;owned LC page: the value is
+                                 ;$C08B (LCBANK2_RAM, NOT
+                                 ;LCBANK2_STORE $C088) -- the
+                                 ;STEADY STATE every syscall
+                                 ;expects
 
 * -- BUFSIZ (512, one ProDOS block, matching K1's
 * -- PMLI_XFR_SIZE) moved to src/liba/libabss.s with SIO_STAGE,

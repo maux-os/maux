@@ -34,12 +34,12 @@
 * -- nas-librel's own export checker refuses to export an EQUATE
 * -- another module (or the top-level manifest) references
 * -- (2026-09-27, coordinator review, check-nas-librel) --
-* -- KSEG_MAXPG/K_HALT_KSEG stay here since only this file uses
-* -- them.
+* -- KSEG_MAXPG stays here since only this file uses it.
+* -- K_HALT_KSEG moved to inc/mm.hw.equ (KSPACE3: BSEG loader
+* -- in playtestb.s names it too).
 KSEG_MAXPG  equ   12           ;3072 B = 12 pages, the
                                 ;hardware ceiling (KSEG_LOAD's
                                 ;own oversize check)
-K_HALT_KSEG equ   $4B          ;'K' -- K_HALT_MARK reason byte
 
 *---------------------------------------------------------------
 * KSEG_LOAD -- ONE loader for both `/MAUX/BYERES` and the KSEG
@@ -1006,8 +1006,8 @@ VR_BUSY
             cmp   PRC_PARM+3
             beq   :yes
             bra   :on
-:nb         cmp   #OFT_FILE
-            bne   :on
+:nb         jsr   PRC_ISID           ;FIFO-1: nodes too
+            bcc   :on
             jsr   PRC_OFT_SLOTP
             lda   (P_PTR3)
             beq   :on

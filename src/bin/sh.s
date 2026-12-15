@@ -46,6 +46,17 @@
 *-- one-line stash for a walk's line in progress is arena,
 *-- ED_STASH.)
 ED_HSIZE    equ   $0200
+*-- SH-ARGCOPY: the editor's history ring is the top of the low
+*-- window, $0600-$07FF, where the kernel packed the
+*-- ENVIRONMENT's strings (argv's come first, from $0300;
+*-- docs/SH-ARGCOPY.md).
+*-- ENV_IMPORT has copied them into the variable table before
+*-- anything can write here, so they are dead. It used to sit in
+*-- the image's dead copy (SH-ROOM2), which made $6C78 the low
+*-- image's wall; the wall is ALI_NAMES now (+512 B). History is
+*-- ON only if argv's packed strings end at or below ED_HRING
+*-- (START, :notty; ED_HOFF), because argv stays live.
+ED_HRING    equ   $0600
 ED_RINGSZ   equ   ED_HSIZE
 ED_RINGP1   equ   ED_RINGSZ+1
 SH_SEG2_LIM equ   PRC_LC_COMMON
@@ -1414,6 +1425,8 @@ ED_INTR     ds    1           ;an INT/TSTP interrupted this line
 ED_HCUR     ds    1           ;history walk: $FF = not walking
 ED_HN       ds    1           ;entries held
 ED_HUSED    ds    2           ;ring bytes in use
+ED_HOFF     ds    1           ;1: argv overlaps the ring, no
+                              ;history (re-derived every entry)
 ED_T1       ds    1
 ED_T2       ds    1
 ED_T3       ds    1
@@ -1634,21 +1647,4 @@ ALI_NAMES   ds    128
 ALI_VALS    ds    256
 ALI_END     ds    8
             err   */TRAPTABP1
-            dend
-*-- SH-ROOM2: the editor's history ring, in the dead copy
-*-- directly BELOW the alias table: ED_HRING + ED_HSIZE ends
-*-- exactly at ALI_NAMES. It used to be LC data at the top of
-*-- the $D000 bank; segment 2 grew over that, so the ring moved
-*-- here, where it emits nothing. Read-after-publication, the
-*-- alias table's rule (docs/SH-ROOM2-NOTES.md sec 4): ED_INIT
-*-- (START, after SEG_INIT) clears ED_HN and ED_HUSED, and every
-*-- reader of the ring runs after ED_HN says an entry exists;
-*-- ED_HADD writes the entry before it publishes it. NEVER
-*-- split it, never squeeze it: the base moves with the alias
-*-- block (check-modules: SH_SEG_LOW <= ED_HRING, the ring ends
-*-- at ALI_NAMES, and ALI_NAMES is below the file end).
-ALI_NAMESP1 equ   ALI_NAMES+1
-            dum   $6C78
-ED_HRING    ds    ED_HSIZE
-            err   */ALI_NAMESP1
             dend

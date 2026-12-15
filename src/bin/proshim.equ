@@ -61,8 +61,18 @@ PS_EXITA     equ   $BFB0
 * -- cells the ROM-entry stubs write. They live in the PAGE,
 * -- not the LC: a tenant may write-protect the LC (EDASM's
 * -- single `LDA $C080`), and a store into protected LC RAM
-* -- fails silently. $BF4A-$BF53 and $BFD6-$BFDD are holes.
+* -- fails silently. $BF4A-$BF53 and $BFE0-$BFE7 are holes.
 PS_WBUF      equ   $BF4A       ;COUT1's one-byte buffer
 PS_RBUF      equ   $BF4B       ;KEYIN's one-byte buffer
 PS_WPARM     equ   $BF4C       ;WRITE parmlist, fd 1 (8 bytes)
-PS_RPARM     equ   $BFD6       ;READ parmlist, fd 0 (8 bytes)
+PS_RPARM     equ   $BFE0       ;READ parmlist, fd 0 (8 bytes);
+                               ;moved from $BFD6 to make room
+                               ;for PS_EXIT's $FF restore
+
+* -- the core vector and the $FF save (proshim delta, maux-works
+* -- spec sec 3.6): PS_ENTRY jumps THROUGH PG_COREVEC, which is
+* -- initialised to PS_CORE; PS_SAVEFF holds the tenant's zero
+* -- page
+* -- $FF across the MLI path. Both are PAGE cells.
+PS_COREVEC   equ   $BF96       ;2 bytes, = PS_CORE as shipped
+PS_SAVEFF    equ   $BFF0       ;tenant's $FF (kernel zeroes)

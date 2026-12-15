@@ -1,0 +1,644 @@
+[
+ {
+  "patterns": [
+   "a"
+  ],
+  "flags": "",
+  "code": "016100",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 2
+ },
+ {
+  "patterns": [
+   "a"
+  ],
+  "flags": "i",
+  "code": "026100",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 2
+ },
+ {
+  "patterns": [
+   "a"
+  ],
+  "flags": "x",
+  "code": "0801610900",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "a|b"
+  ],
+  "flags": "",
+  "code": "050900000161070500016200",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "a|b"
+  ],
+  "flags": "i",
+  "code": "050900000261070500026200",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "a|b"
+  ],
+  "flags": "x",
+  "code": "0805090000016107050001620900",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "(a|b)?c"
+  ],
+  "flags": "",
+  "code": "050f00000509000101610705000162016300",
+  "classes": [],
+  "nmemo": 2,
+  "rec": 4,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "(a|b)?c"
+  ],
+  "flags": "i",
+  "code": "050f00000509000102610705000262026300",
+  "classes": [],
+  "nmemo": 2,
+  "rec": 4,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "(a|b)?c"
+  ],
+  "flags": "x",
+  "code": "08050f0000050900010161070500016201630900",
+  "classes": [],
+  "nmemo": 2,
+  "rec": 4,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "((a|b)c)*d"
+  ],
+  "flags": "",
+  "code": "051500000509000101610705000162016306f3ff02016400",
+  "classes": [],
+  "nmemo": 3,
+  "rec": 514,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "((a|b)c)*d"
+  ],
+  "flags": "i",
+  "code": "051500000509000102610705000262026306f3ff02026400",
+  "classes": [],
+  "nmemo": 3,
+  "rec": 514,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "((a|b)c)*d"
+  ],
+  "flags": "x",
+  "code": "08051500000509000101610705000162016306f3ff0201640900",
+  "classes": [],
+  "nmemo": 3,
+  "rec": 514,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "x|y(z)?"
+  ],
+  "flags": "",
+  "code": "050900000178070b00017905060001017a00",
+  "classes": [],
+  "nmemo": 2,
+  "rec": 3,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "x|y(z)?"
+  ],
+  "flags": "i",
+  "code": "050900000278070b00027905060001027a00",
+  "classes": [],
+  "nmemo": 2,
+  "rec": 3,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "x|y(z)?"
+  ],
+  "flags": "x",
+  "code": "08050900000178070b00017905060001017a0900",
+  "classes": [],
+  "nmemo": 2,
+  "rec": 3,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "(p|q(r)?)s"
+  ],
+  "flags": "",
+  "code": "050900000170070b000171050600010172017300",
+  "classes": [],
+  "nmemo": 2,
+  "rec": 3,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "(p|q(r)?)s"
+  ],
+  "flags": "i",
+  "code": "050900000270070b000271050600010272027300",
+  "classes": [],
+  "nmemo": 2,
+  "rec": 3,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "(p|q(r)?)s"
+  ],
+  "flags": "x",
+  "code": "08050900000170070b00017105060001017201730900",
+  "classes": [],
+  "nmemo": 2,
+  "rec": 3,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "a{2,3}"
+  ],
+  "flags": "",
+  "code": "0161016105060000016100",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 2
+ },
+ {
+  "patterns": [
+   "a{2,3}"
+  ],
+  "flags": "i",
+  "code": "0261026105060000026100",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 2
+ },
+ {
+  "patterns": [
+   "a{2,3}"
+  ],
+  "flags": "x",
+  "code": "08016101610506000001610900",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "(a*)*b"
+  ],
+  "flags": "",
+  "code": "050f00000e00100101610f00faff02016200",
+  "classes": [],
+  "nmemo": 3,
+  "rec": 770,
+  "L": 2
+ },
+ {
+  "patterns": [
+   "(a*)*b"
+  ],
+  "flags": "i",
+  "code": "050f00000e00100102610f00faff02026200",
+  "classes": [],
+  "nmemo": 3,
+  "rec": 770,
+  "L": 2
+ },
+ {
+  "patterns": [
+   "(a*)*b"
+  ],
+  "flags": "x",
+  "code": "08050f00000e00100101610f00faff0201620900",
+  "classes": [],
+  "nmemo": 3,
+  "rec": 770,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "ab+c"
+  ],
+  "flags": "",
+  "code": "016111000162016300",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 2
+ },
+ {
+  "patterns": [
+   "ab+c"
+  ],
+  "flags": "i",
+  "code": "026111000262026300",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 2
+ },
+ {
+  "patterns": [
+   "ab+c"
+  ],
+  "flags": "x",
+  "code": "0801611100016201630900",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "a",
+   "b"
+  ],
+  "flags": "",
+  "code": "050900000161070500016200",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "a",
+   "b"
+  ],
+  "flags": "i",
+  "code": "050900000261070500026200",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "a",
+   "b"
+  ],
+  "flags": "x",
+  "code": "0805090000016107050001620900",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 4
+ },
+ {
+  "patterns": [
+   ""
+  ],
+  "flags": "",
+  "code": "00",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 1
+ },
+ {
+  "patterns": [
+   ""
+  ],
+  "flags": "i",
+  "code": "00",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 1
+ },
+ {
+  "patterns": [
+   ""
+  ],
+  "flags": "x",
+  "code": "080900",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 3
+ },
+ {
+  "patterns": [
+   "abc"
+  ],
+  "flags": "",
+  "code": "01610162016300",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "abc"
+  ],
+  "flags": "i",
+  "code": "02610262026300",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "abc"
+  ],
+  "flags": "x",
+  "code": "080161016201630900",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 6
+ },
+ {
+  "patterns": [
+   "[a-c]x*"
+  ],
+  "flags": "",
+  "code": "04001000017800",
+  "classes": [
+   "0000000000000000000000000e000000"
+  ],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 1
+ },
+ {
+  "patterns": [
+   "[a-c]x*"
+  ],
+  "flags": "i",
+  "code": "04001000027800",
+  "classes": [
+   "00000000000000000e0000000e000000"
+  ],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 1
+ },
+ {
+  "patterns": [
+   "[a-c]x*"
+  ],
+  "flags": "x",
+  "code": "080400100001780900",
+  "classes": [
+   "0000000000000000000000000e000000"
+  ],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 2
+ },
+ {
+  "patterns": [
+   "\\<foo\\>"
+  ],
+  "flags": "",
+  "code": "0c0166016f016f0d00",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 6
+ },
+ {
+  "patterns": [
+   "\\<foo\\>"
+  ],
+  "flags": "i",
+  "code": "0c0266026f026f0d00",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 6
+ },
+ {
+  "patterns": [
+   "\\<foo\\>"
+  ],
+  "flags": "x",
+  "code": "080c0166016f016f0d0900",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 8
+ },
+ {
+  "patterns": [
+   "(ab){2,3}c"
+  ],
+  "flags": "",
+  "code": "01610162016101620508000001610162016300",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "(ab){2,3}c"
+  ],
+  "flags": "i",
+  "code": "02610262026102620508000002610262026300",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "(ab){2,3}c"
+  ],
+  "flags": "x",
+  "code": "080161016201610162050800000161016201630900",
+  "classes": [],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "fox|dog|cat|bird"
+  ],
+  "flags": "",
+  "code": "050d00000166016f0178072500050d00010164016f0167071800050d0002016301610174070b00016201690172016400",
+  "classes": [],
+  "nmemo": 3,
+  "rec": 3,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "fox|dog|cat|bird"
+  ],
+  "flags": "i",
+  "code": "050d00000266026f0278072500050d00010264026f0267071800050d0002026302610274070b00026202690272026400",
+  "classes": [],
+  "nmemo": 3,
+  "rec": 3,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "fox|dog|cat|bird"
+  ],
+  "flags": "x",
+  "code": "08050d00000166016f0178072500050d00010164016f0167071800050d0002016301610174070b0001620169017201640900",
+  "classes": [],
+  "nmemo": 3,
+  "rec": 3,
+  "L": 6
+ },
+ {
+  "patterns": [
+   "[a-z]+ing"
+  ],
+  "flags": "",
+  "code": "110004000169016e016700",
+  "classes": [
+   "000000000000000000000000feffff07"
+  ],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "[a-z]+ing"
+  ],
+  "flags": "i",
+  "code": "110004000269026e026700",
+  "classes": [
+   "0000000000000000feffff07feffff07"
+  ],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 4
+ },
+ {
+  "patterns": [
+   "[a-z]+ing"
+  ],
+  "flags": "x",
+  "code": "08110004000169016e01670900",
+  "classes": [
+   "000000000000000000000000feffff07"
+  ],
+  "nmemo": 1,
+  "rec": 3,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "^The"
+  ],
+  "flags": "",
+  "code": "0801540168016500",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "^The"
+  ],
+  "flags": "i",
+  "code": "0802740268026500",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "^The"
+  ],
+  "flags": "x",
+  "code": "08080154016801650900",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 7
+ },
+ {
+  "patterns": [
+   "a.c$"
+  ],
+  "flags": "",
+  "code": "01610301630900",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "a.c$"
+  ],
+  "flags": "i",
+  "code": "02610302630900",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 5
+ },
+ {
+  "patterns": [
+   "a.c$"
+  ],
+  "flags": "x",
+  "code": "080161030163090900",
+  "classes": [],
+  "nmemo": 0,
+  "rec": 2,
+  "L": 7
+ }
+]

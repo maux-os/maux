@@ -210,6 +210,10 @@ MOVEONE     stz   PRINTED
             bcc   :notsame              ;different directory
             jsr   TRYRENAME
             bcc   :ok                   ;renamed -- done
+            cmp   #$50               ;FIFO-1: BUSY (an open file
+            bne   :notsame              ;or node): refuse, never
+            sta   LASTERR               ;copy-then-unlink it
+            jmp   :failed
 *-- RENAME refused (or the paths only looked equal). A directory
 *-- SRC now takes the recursive road rather than being refused;
 *-- everything else falls back to the single-file copy.
@@ -220,6 +224,8 @@ MOVEONE     stz   PRINTED
             bra   :ok
 :docopy     jsr   COPYFILE
             bcs   :copyfail
+            lda   NODEF             ;FIFO-1: a NODE's source was
+            bne   :ok               ;destroyed FIRST (COPYFILE)
             jsr   UNLINKSRC
             bcc   :ok
 :copyfail   jmp   :failed
@@ -572,6 +578,162 @@ DSTRESOLV   stz   DSLASHED
             rts
 
 *---------------------------------------------------------------
+* MVSIG -- FIFO-1: carry SET iff SRC (stat'd into GFIPARM) wears
+* the node signature: type $F1, aux $F1F0 (high byte also $F1).
+* MVEOF0 -- carry SET iff SRCFD's GET_EOF is 0: with MVSIG the
+* kernel's own predicate for a NODE. Clobbers A, X.
+*---------------------------------------------------------------
+MVSIG       lda   GFIPARM_FTYP
+            cmp   #FIFO_FTYPE
+            bne   :no
+            cmp   GFIPARM_AUX+1
+            bne   :no
+            lda   GFIPARM_AUX
+            cmp   #<FIFO_ATYPE
+            bne   :no
+            sec
+            rts
+:no         clc
+            rts
+MVEOF0      lda   #2
+            sta   GEPARM
+            lda   SRCFD
+            sta   GEPARM+1
+            lda   #<GEPARM
+            ldx   #>GEPARM
+            jsr   SC_GETEOF
+            bcs   :no
+            lda   GEPARM+2
+            ora   GEPARM+3
+            ora   GEPARM+4
+            bne   :no
+            sec
+            rts
+:no         clc
+            rts
+
+*---------------------------------------------------------------
+* MVNODEGO -- FIFO-1: close SRC (this process's own entry would
+* make the node look busy) and DESTROY it. The kernel refuses a
+* node with any entry `$50` BEFORE ProDOS is called (the widened
+* PRC_FILE_BUSY scan), so this IS the reservation: if it works,
+* nobody has the node open and nobody can open it by the name it
+* had; if it fails nothing at the destination has been touched.
+* Carry SET + A = the errno. MVNODEREST -- the destination
+* could not be made: CREATE SRC again with its own access byte
+* (NACC) and the type/aux still in CRPARM; a node holds no data,
+* so this is lossless. Best effort: the original errno stays in
+* LASTERR. Clobbers A, X, Y, PTR0, PTR1.
+*---------------------------------------------------------------
+MVNODEGO    lda   SRCFD
+            sta   CPARM_REF
+            lda   #<CPARM
+            ldx   #>CPARM
+            jsr   SC_CLOSE
+            jmp   UNLINKSRC
+
+MVNODEREST  lda   #<SRCBUF
+            sta   PTR0
+            lda   #>SRCBUF
+            sta   PTR0+1
+            lda   #<PATHBUF2
+            sta   PTR1
+            lda   #>PATHBUF2
+            sta   PTR1+1
+            jsr   MKPATH
+            lda   NACC
+            sta   CRPARM_ACC
+            lda   #<CRPARM
+            ldx   #>CRPARM
+            jmp   SC_CREAT
+
+*---------------------------------------------------------------
+* MKDST -- DSTBUF as a counted MLI path into the buffer at A/X.
+* MKASIDEP -- the same, then rewritten as the "aside" name in
+* DST's own directory (MVASIDE, 7 bytes after the last "/").
+* Carry set + A=$40 if it does not fit. MVASIDE: RENAME DST to
+* the aside name. MVUNASIDE: and back. MVKILL: DESTROY the aside
+* file. Carry set + A = the errno. SAYMSG: A/X -> stderr.
+*---------------------------------------------------------------
+MKDST       sta   PTR1
+            stx   PTR1+1
+            lda   #<DSTBUF
+            sta   PTR0
+            lda   #>DSTBUF
+            sta   PTR0+1
+            jmp   MKPATH
+
+MKASIDEP    pha
+            phx
+            jsr   MKDST
+            plx
+            pla
+            sta   PTR0
+            stx   PTR0+1
+            lda   (PTR0)
+            tay
+:sl         lda   (PTR0),y
+            cmp   #'/'              ;7-bit: a MLI path
+            beq   :got
+            dey
+            bne   :sl               ;no "/": a bare aside
+:got        cpy   #58
+            bcs   :bad
+            ldx   #0
+:cp         lda   ASIDENM,x
+            iny
+            sta   (PTR0),y
+            inx
+            cpx   #7
+            bcc   :cp
+            tya
+            sta   (PTR0)
+            clc
+            rts
+:bad        lda   #$40
+            sec
+            rts
+ASIDENM     dfb   $4D,$56,$41,$53,$49,$44,$45
+
+MVASIDE     lda   #<PATHBUF2
+            ldx   #>PATHBUF2
+            jsr   MKASIDEP
+            bcs   :out
+            lda   #<PATHBUF
+            ldx   #>PATHBUF
+            jsr   MKDST
+            lda   #<RNPARM
+            ldx   #>RNPARM
+            jmp   SC_RENAME
+:out        rts
+
+MVUNASIDE   lda   #<PATHBUF
+            ldx   #>PATHBUF
+            jsr   MKASIDEP
+            bcs   :out
+            lda   #<PATHBUF2
+            ldx   #>PATHBUF2
+            jsr   MKDST
+            lda   #<RNPARM
+            ldx   #>RNPARM
+            jmp   SC_RENAME
+:out        rts
+
+MVKILL      lda   #<PATHBUF
+            ldx   #>PATHBUF
+            jsr   MKASIDEP
+            bcs   :out
+            lda   #<DPARM
+            ldx   #>DPARM
+            jmp   SC_UNLINK
+:out        rts
+
+SAYMSG      sta   PTR0
+            stx   PTR0+1
+            ldx   #FD_STDERR
+            jmp   PUTS
+
+*---------------------------------------------------------------
 * TRYRENAME -- MLI RENAME. Carry clear on success.
 *---------------------------------------------------------------
 TRYRENAME   lda   #<SRCBUF
@@ -671,6 +833,35 @@ COPYFILE    lda   #<SRCBUF
             sta   CRPARM_AUX
             lda   GFIPARM_AUX+1
             sta   CRPARM_AUX+1
+            ldx   #3            ;date/time back to zero: a node
+:zdates     stz   CRPARM_DATE,x ;sets its own below, and a later
+            dex                 ;ordinary operand must not
+            bpl   :zdates       ;inherit them
+            lda   #ACCESS_UNLKD ;the default (a node below sets
+            sta   CRPARM_ACC    ;its own; a later operand must
+            stz   NODEF         ;not inherit it). FIFO-1: a NODE
+            jsr   MVSIG         ;and is never READ (that binds a
+            bcc   :ordinary      ;reader and waits). A signature
+            jsr   MVEOF0       ;WITH data is just a file, copied
+            bcc   :txt         ;as TXT (an empty copy would be a
+            lda   GFIPARM_ACC       ;node). A node: remember its
+            sta   NACC        ;access, close SRC, and DESTROY it
+            sta   CRPARM_ACC  ;(the node keeps it: CREATE too)
+            jsr   MVNODEGO     ;FIRST: the busy refusal ($50) is
+            bcc   :nodeok       ;the atomic reservation, and the
+            jmp   :closesrc      ;destination is still untouched
+:nodeok     inc   NODEF           ;CREATE the copy; on a failure
+            ldx   #3                ;MVNODEREST re-creates SRC.
+:dates      lda   GFIPARM_CDATE,x   ;The create date/time travel
+            sta   CRPARM_DATE,x     ;with the node
+            dex
+            bpl   :dates
+            bra   :ordinary
+:txt        lda   #FTYPE_TXT
+            sta   CRPARM_FTYP
+            stz   CRPARM_AUX
+            stz   CRPARM_AUX+1
+:ordinary
 
             lda   #<DSTBUF
             sta   PTR0
@@ -713,7 +904,10 @@ COPYFILE    lda   #<SRCBUF
             bne   :notdir
 :dupdir     lda   #ERR_DUPFN        ;refuse: DST is a directory
             jmp   :closesrc
-:notdir     lda   #<D2PARM
+:notdir     lda   NODEF
+            beq   :plainrep
+            jmp   :nodeswap
+:plainrep   lda   #<D2PARM
             ldx   #>D2PARM
             jsr   SC_UNLINK
             bcc   :retry
@@ -723,7 +917,11 @@ COPYFILE    lda   #<SRCBUF
             jsr   SC_CREAT
             bcc   :creatok
             jmp   :closesrc
-:creatok    lda   #<O2PARM
+:creatok    lda   NODEF             ;FIFO-1: nothing to open or
+            beq   :opendst        ;copy: the CREATE was the move
+            clc
+            rts
+:opendst    lda   #<O2PARM
             ldx   #>O2PARM
             jsr   SC_OPEN
             bcc   :dstok
@@ -769,5 +967,44 @@ COPYFILE    lda   #<SRCBUF
             lda   #<CPARM
             ldx   #>CPARM
             jsr   SC_CLOSE
+            lda   NODEF           ;FIFO-1: the node's source was
+            beq   :fail          ;already destroyed: put it back
+            jsr   MVNODEREST      ;(no data, so nothing is lost)
+            bcc   :fail
+            lda   #<LOSTSMSG       ;the source is gone and could
+            ldx   #>LOSTSMSG       ;not be put back: say so
+            jsr   SAYMSG
 :fail       sec
             rts
+*-- A NODE onto an EXISTING destination never destroys the old
+*-- data first: it is RENAMEd aside (atomic, data kept), the
+*-- node CREATEd, and only then is the aside file destroyed. A
+*-- failed CREATE renames it back; a failed rename-back or
+*-- destroy says so, distinctly, and fails the move.
+:nodeswap   jsr   MVASIDE
+            bcc   :nsgo
+            jmp   :closesrc
+:nsgo
+            lda   #<PATHBUF2
+            ldx   #>PATHBUF2
+            jsr   MKDST
+            lda   #<CRPARM
+            ldx   #>CRPARM
+            jsr   SC_CREAT
+            bcc   :nsok
+            sta   LASTERR
+            jsr   MVUNASIDE
+            bcc   :nsback
+            lda   #<LOSTDMSG
+            ldx   #>LOSTDMSG
+            jsr   SAYMSG
+:nsback     lda   LASTERR
+            jmp   :closesrc
+:nsok       jsr   MVKILL
+            bcs   :nsleft
+            jmp   :creatok
+:nsleft
+            lda   #<LOSTDMSG
+            ldx   #>LOSTDMSG
+            jsr   SAYMSG
+            jmp   REFUSED

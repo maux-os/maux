@@ -207,7 +207,24 @@ TERMINATOR = 0x8D        #: end of line.              target: 0x0D
 #: a 1506 main this tree left behind. IMMEDIATES_MAX did not move: ps's
 #: four spaces became one PUTSP, paying for its '?' '(' ')' and
 #: separator.
-LITERALS_MAX = 1526      #: `asc "..."` and friends -- Merlin sets bit 7 on
+#: RAISED +3 literals (1526 -> 1529), mkfifo (2026-11-05, FIFO-1 step 3):
+#: its usage line, its `cannot create ` and `: File exists` print through
+#: PUTS to stderr, which takes high-bit text -- output, not debt.
+#: RAISED +2 literals (1529 -> 1531), mv (2026-11-05, FIFO-1 review 3):
+#: the two rollback-failure messages (`old DST left as MVASIDE`, `SRC
+#: lost`) print through PUTS to stderr -- output, not debt.
+#: RAISED +53 literals (1531 -> 1584), egrep (EGREP B1, 2026-11-09):
+#: /bin/egrep's driver messages (usage, `cannot open `, `pattern too
+#: long`, the line-length abort), the compiler's 24 refusal texts, grep's
+#: -E hand-off diagnostics (`: not found`, `: cannot execute`), and the
+#: test child's and harness's own console lines -- every one printed
+#: through PUTS to stderr or stdout, which takes high-bit text: output,
+#: not debt. The compiler's 12 POSIX class NAMES are NOT in the count:
+#: they are compared (through `and #$7F`) against pattern bytes, so they
+#: are low-bit `asc '...'`; and the 36 high-bit option/character
+#: immediates the first draft carried are quoted characters (`#"E"`)
+#: and a named HSP, so IMMEDIATES_MAX did not move.
+LITERALS_MAX = 1584      #: `asc "..."` and friends -- Merlin sets bit 7 on
                          #: a DOUBLE-quoted string and clears it on a single
 IMMEDIATES_MAX = 1356    #: printable high-bit immediates, $A0-$FE
 #: Both were first pinned at 271/1032 from a regex anchored `^\s+`, which
@@ -382,6 +399,7 @@ def measure_machine():
 FOREIGN_OK = [
     ('cat /mnt/MAUX/LOW', 'rows', ['a1b2c3']),
     ('grep b /mnt/MAUX/LOW', 'rows', ['a1b2c3']),
+    ('egrep b /mnt/MAUX/LOW', 'rows', ['a1b2c3']),
     ("tr '[:digit:]' '#' < /mnt/MAUX/LOW", 'rows', ['a#b#c#']),
     ('tr a-z A-Z < /mnt/MAUX/LOW', 'rows', ['A1B2C3']),
     ('wc -l < /mnt/MAUX/LOWM', 'rows', ['3']),

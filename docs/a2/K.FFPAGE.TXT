@@ -10,7 +10,10 @@ process bank's $FF00-$FFFF is stamped with at bank-creation time
 (learning:01KYYJ98T5R0M9K1AW2550M132). Assembled TWICE by two
 different top-level files, never together in one run:
   1. src/test/ffpage.size.s -- `org $FF00`, proves this assembles to
-     EXACTLY 256 bytes (the deliverable's own acceptance check).
+     the COMPACT 66-byte template (60 stub + 6 vector bytes; KSPACE3
+     removed the 190-byte zero slack, the installed page is now
+     synthesized by src/kernel/ffstamp.s and check-syscall compares it
+     with the golden pre-KSPACE3 256-byte page).
   2. src/test/syscalltest.s -- put here at whatever address the outer
      file's linear org happens to reach, as an inert byte BLOB the
      kernel's stamp routine copies (via the RAMWRT+BANKSEL bounce, same
@@ -31,7 +34,7 @@ error. The FFP_ prefix sidesteps the collision; byte-offset
 correctness against memmap.equ's budget is enforced mechanically
 by this file's own `ds SECTION+BUDGET-*` padding at the end of
 every section (same idiom src/bootblock.s uses to pad to 512
-bytes) plus the ffpage.size.s build gate's exact-256-byte check
+bytes) plus the ffpage.size.s build gate's 66-byte + golden-page check
 -- not by sharing labels.
 
 VECTOR TABLE IS NOT `da LABEL` -- SELF-RELOCATION NOTE: because

@@ -76,9 +76,8 @@
 * -- LZ_STATE values. A slot is one of these three, and a bank
 * -- is in exactly one of: the free list (no slot), LIVE (a
 * -- process is running in it), or HELD (retained, reusable).
-LZ_FREE     equ   0
-LZ_LIVE     equ   1
-LZ_HELD     equ   2
+* -- (LZ_FREE/LZ_LIVE/LZ_HELD are in inc/mm.annex.equ: kbstore.s
+* -- names LZ_HELD too.)
 
 *---------------------------------------------------------------
 * Slot state. Ordinary main memory, same idiom as every other

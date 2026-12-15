@@ -314,6 +314,7 @@ individually against sec 0's three tests, not a general licence.
 | **`make`** | PWB/V7 | 3 | `docs/SELFHOST-CONVERSION.md` splits the tree into 20+ compilation units. A hand-written `sh` build script is fine now and will not stay fine. Revisit once the unit count makes the script unmanageable -- that is the evidence to wait for. |
 | **Background jobs (`&`)** | V7/csh | 2 | **MOVED HERE FROM FORGO, 2026-08-21 -- see W4.** The machinery already exists: a process reading the tty with nothing buffered calls `PRC_BLCK_RTRY` on `TTY_RD_CHAN` and the scheduler runs someone else. A human thinking at a prompt is the largest idle-CPU source on any interactive machine. |
 | **`tail -f`** | V7 | -- | Needs a concurrent writer to a *file* -- which background jobs now supply. Follows `&`. |
+| **Named pipes (FIFOs)** | System III | 2 | **MOVED HERE FROM FORGO AND LANDED 2026-11-05 (operator ruling 2026-10-27/28: "claim $F1F0"; docs/FIFO-1.md, docs/FIFO-1-NOTES.md).** The old reason ("ProDOS has no directory entry type for them") was true of STORAGE types only: a FIFO is an ordinary empty ProDOS file of file type `$F1` (the TRM's user-defined range) and aux type `$F1F0`, which any other ProDOS tool lists, copies and deletes like any file; the KERNEL recognises it at open. `mkfifo PATH` makes one. Divergences from POSIX, each a gap row with a trigger in docs/POSIX-GAPS.md sec 3c: open() never blocks (the first read or write waits); no SIGPIPE; PIPE_BUF is 255; rm of an open FIFO is refused; `more FIFO` pages nothing; executing one says `command not found`. |
 | **Regex `\(`...`\)` + `\1`-`\9`** | V7 | 2 | **CLOSED 2026-09-02 -- see W5.** Landed in `src/liba/regex.s`, the ONE shared engine, so `ed`/`ex`/`grep`/`sed` all got it in one change. |
 
 ### W2. Forgo -- a bad fit for THIS machine
@@ -324,8 +325,7 @@ Each is declined for a reason specific to maux, not because it is hard.
 |---|---|---|
 | **Subshells `( ... )`** | V7 | Need a fork-like spawn. **maux's processes are BANKS, not copies** -- there is no cheap "same program, new address space", because the address space *is* the program's home. This is architectural, not a gap. |
 | **Shell functions** | System III | Not V7 anyway, so declining costs nothing in fidelity -- and a script calling a script is what V7 users actually did. |
-| **`awk`** | V7 | A full language runtime -- lexer, parser, interpreter, associative arrays -- inside a 46,848 B process image, on a machine whose reason to exist is assembling 6502. The cost/benefit is not close. |
-| **Named pipes (FIFOs)** | System III | ProDOS has no directory entry type for them. Would require inventing filesystem semantics the host OS cannot represent, which breaks interoperability with every other ProDOS tool. |
+| ~~`awk`~~ | V7 | **Reversed 2026-11: awk ships**, written in PLASMA (`man awk`). The cost/benefit was not close in assembly, and it stopped being the question once PLASMA existed (docs/PLASMA-PORT.md): a lexer, parser and interpreter fit a 46,848 B process image with about 12 KB of arena. Limits and refusals: KNOWN-LIMITATIONS.md. |
 | **The Unix permission model** (`rwx`, owner/group/other) | V6! | **Older than our fence and still wrong here.** ProDOS's access byte is a genuinely different model -- destroy/rename/backup/write/read bits, no ownership at all, because there are no users. Mapping `rwx` onto it would be a lie in both directions. `learning:01M0798FFCHB60SWQDE8NQEQXN` records how GNO/ME faced this and chose the ProDOS model; follow that. |
 | **Swapping / virtual memory** | V6 | V6 swapped whole processes to disk. Here the bank IS the process and banks are not pageable; with 14 of them and a 1 MB card there is nothing to relieve. |
 | **`termcap` / `terminfo`** | V7 | Two terminals exist on this machine, both known, both already driven directly (`docs/CONSOLE.md`). A database to describe them would be more code than the two drivers. |
@@ -521,8 +521,9 @@ New cells live in `regexbss.s` (RE_PATEND, RE_LONGEST, RE_BESTSET,
 RE_BEST, the 36-byte snapshot, RE_GSACT and the group repeat's private
 RE_GSS/RE_GCC/RE_GNN), not zero page. Object growth +969 B in each of
 grep/ed/ex/sed/vi (grep 4,494 -> 5,463). Alternation (`\|`) is a GNU
-extension, not POSIX BRE, and stays out by the operator's own
-preference.
+extension, not POSIX BRE, and stays out of the BRE engine by the
+operator's own preference; ERE alternation lives in awk and in `egrep`
+(`grep -E` hands off to it).
 
 **Then the operator: "if we're going to be real posix BRE we better run
 the test suite."** `make check-fowler` (`scripts/check_fowler.py`) runs
@@ -869,5 +870,5 @@ Decided instances, recorded with their V7 forms:
 
 The boundary: this ruling covers SPELLINGS and additive flags. It
 does not import modern SEMANTICS wholesale -- grep stays basic REs
-(no -E), ls stays single-column-less simplicity, and every gap is
+(`grep -E` hands off to egrep), ls stays single-column-less simplicity, and every gap is
 still a deliberate FLEET verdict, not a GNU checklist.

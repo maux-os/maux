@@ -16,11 +16,14 @@ spellings are banned tree-wide:
 | `$C082 $C08A` (and `$C086 $C08E`) | read ROM, write-protect | both of the above |
 | `$C081 $C089` (and `$C085 $C08D`) | read ROM, write-enable | a process calling into its own LC executes ROM |
 
-Declared exemptions, and only these, are listed in `scripts/check_lc.py`:
-`src/bin/proshim.s`, `proshimpg.s`, `proshimcr.s` (the ProDOS-tenant shim
-must present real ProDOS semantics to its tenant, including a genuine
-read-ROM window, and already masks interrupts across it), and
-`src/test/bufiotestb.s` (a declared violator harness).
+Declared exemptions, and only these, are listed in `scripts/check_lc.py`
+(its ALLOW table is authoritative; this list mirrors it):
+`inc/mm.hw.equ` (the definition file), `src/bin/proshim.s` and
+`proshimpg.s` (the ProDOS-tenant shim must present real ProDOS semantics
+to its tenant, including a genuine read-ROM window, and already masks
+interrupts across it), `src/test/proshimlc.s` (the LC-group probe tenant,
+SH-DEFECTS-2026-10-20 item 10), and one exact site in
+`src/kernel/byelaunch.s` (SITE_ALLOW).
 
 The steady state is established by the first LC writer to run, and every LC
 writer in the tree still opens with the double read (two odd accesses are
@@ -298,3 +301,26 @@ directly from this document's findings, not new ground:
   the mechanism a segment-resident caller cannot assume protects it,
   since the call site itself is what needs to still be `$C083` after
   the MLI call returns, not `$C08B`.
+
+## A user process's second bank: AWKNUM's exact engine (2026-10-22)
+
+awk's number layer (docs/AWK-NOTES.md sec 11.12) keeps code and data in BOTH `$D000` banks of its
+own card: the glue in the default (`$C08B`) bank, the exact-digits engine -- code, a 137-byte
+numerator, a BCD array and a 1,023-digit store, about 4 KB in all -- in the `$C083` bank. The
+rules it follows are this document's, applied to a user process:
+
+- **Only `$C083` and `$C08B`, each read twice.** The bank is selected by two small common routines in
+  the glue's segment B (`$F800+`, visible from both banks), `ex_fmt_call` and `ex_cmp_call`: select,
+  `JSR` into the bank, select the default again. A routine running in `$D000` cannot switch the bank
+  it is running in, so the engine is never entered from, and never calls into, the default bank; its
+  only callees are common (`getdig`) or none.
+- **No syscall inside the bracket.** `KRN_ENTRY` stores the default into `K_LCBANK`, so a syscall made
+  with the other bank selected would resume in the wrong one. The engine makes none. A tick is
+  the case the kernel handles (`K_LCBANK`, `make check-lcbank` in both directions); the awknum gate
+  runs two processes in the engine at once and requires identical digits.
+- **The bank is the process's.** The process's own `ALTZP` card has its own two banks; nothing of the
+  kernel's or ProDOS's is in them. liba's stdio owns the whole `$C083` bank for its stream buffers
+  (see "The sibling race"), so a program that links liba stdio cannot also keep an engine there.
+  awk is a PLASMA program (rt-awk, FILEIO) and does not.
+- **Every cell is written before it is read.** A recycled bank holds the previous tenant's bytes; the
+  engine's variables and arrays are initialised by the call that uses them.

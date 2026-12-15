@@ -38,6 +38,15 @@ Before tagging, use one clean candidate commit for all of these:
   and the 2026-10-19 proof are in docs/DEPS-TIER-NOTES.md).
 - Run `make check-all` and retain the outer exit status/summary and each
   target's log in a candidate-specific location.
+- Run `make check-awknum` (about 50 minutes; it is out of the sweep, declared in
+  `scripts/long_gates.json`) and retain its log; record it with
+  `python3 scripts/long_gates.py record check-awknum --log LOG` and commit the
+  record. `make preflight` is red while an awk-owned path differs from the
+  recorded run and prints a `STALE:` line while a shared path (the PLASMA
+  runtime, plascut, mcp_drive) does; `make release` and `make
+  release-candidate` refuse on either. Run `make check-awk-teeth` once on the
+  candidate as well: it rewrites `src/awk` and `build/awk.*`, so it is in no
+  sweep and carries no freshness record (declared in the same manifest).
 - Run `make check-nas-selfmake`; retain the composer plan, installed NAS
   hash, utility/kernel byte comparisons and empty dry-rerun result. For the
   promoted native code, also retain `make check-nas-native` results; its
@@ -112,6 +121,12 @@ This is a block-device image, not a single 800K floppy image. It writes
 
 - `dependencies.lock.json`, `MANIFEST.json`, and `SHA256SUMS`;
 - the current support matrix and known-limitations summary.
+
+`MANIFEST.json` carries a `third_party` list: the third-party code that is
+INSIDE the disk (today `/usr/lib/SANE`, Apple's FP6502 floating-point engine,
+shipped on the operator's ruling of 2026-10-21; origin, size, SHA-256 and terms
+are recorded there and in `docs/DEPENDENCIES.md` "Third-party code on the
+disk"). `--verify` refuses a bundle whose manifest does not list it.
 
 The source archive is `git archive HEAD` **minus every path
 `scripts/check_publish.py --list` names** -- the same oracle and the same

@@ -216,7 +216,15 @@ CPT_COPY1   jsr   CPT_MKS
             sta   CPT_CR_AUX
             lda   CPT_GF_AUX+1
             sta   CPT_CR_AUX+1
-            lda   #STYP_SEEDLING
+            jsr   CPT_SIG         ;FIFO-1: the node signature on
+            bcc   :plain          ;a file WITH data would CREATE
+            jsr   CPT_ISNODE      ;an empty NODE for the copy to
+            bcs   :plain          ;write into (and wait): such a
+            lda   #FTYPE_TXT        ;file is copied as plain TXT
+            sta   CPT_CR_FTYP
+            stz   CPT_CR_AUX
+            stz   CPT_CR_AUX+1
+:plain      lda   #STYP_SEEDLING
             sta   CPT_CR_STYP
             jsr   CPT_MKD
             lda   #<CPT_CR
@@ -247,7 +255,11 @@ CPT_COPY1   jsr   CPT_MKS
             ldx   #>CPT_CR
             jsr   SC_CREAT
             bcs   :nferr
-:created    lda   #<CPT_OP
+:created    jsr   CPT_ISNODE     ;FIFO-1: a NODE is recreated by
+            bcc   :notnode         ;the CREATE alone: no READ of
+            clc                    ;it (that would bind a reader
+            rts                     ;and wait), no stream copy
+:notnode    lda   #<CPT_OP
             ldx   #>CPT_OP
             jsr   SC_OPEN
             bcs   :nferr
@@ -297,6 +309,35 @@ CPT_COPY1   jsr   CPT_MKS
             pla
 :ferr       sta   CPT_ERR
             sec
+            rts
+
+*---------------------------------------------------------------
+* CPT_ISNODE -- FIFO-1: carry SET iff CPT_REC (the walk's own
+* record) is a NODE: file_type $F1, aux_type $F1F0 (the high aux
+* byte is also $F1), EOF 0. CLOBBERS: A.
+*---------------------------------------------------------------
+CPT_ISNODE  jsr   CPT_SIG
+            bcc   :no
+            lda   CPT_REC+RD_EOF
+            ora   CPT_REC+RD_EOF+1
+            ora   CPT_REC+RD_EOF+2
+            bne   :no
+            sec
+            rts
+:no         clc
+            rts
+
+CPT_SIG     lda   CPT_REC+RD_FTYPE  ;carry SET iff $F1/$F1F0
+            cmp   #FIFO_FTYPE
+            bne   :no
+            cmp   CPT_REC+RD_AUX+1
+            bne   :no
+            lda   CPT_REC+RD_AUX
+            cmp   #<FIFO_ATYPE
+            bne   :no
+            sec
+            rts
+:no         clc
             rts
 
 *---------------------------------------------------------------

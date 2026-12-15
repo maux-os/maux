@@ -73,6 +73,34 @@ def wait_for(client, pred, label, max_steps=1500):
     raise AssertionError(f'timed out waiting for {label}; screen:\n{dump}')
 
 
+def fresh_listing(rs):
+    """True when the glass shows a FRESH root listing: BSEG (never on
+    the glass before this row; only a listing prints it) and T2 as rows
+    of their own, and the prompt back.  T2 alone is not evidence: the
+    row before this one leaves an older T2 on the screen (KSPACE3
+    review 1)."""
+    names = [r.strip() for r in rs]
+    return at_prompt(rs) and 'BSEG' in names and 'T2' in names
+
+
+def selftest_fresh():
+    stale = ['L01', 'T2', 'more DEMO/LONG > T2', '$']
+    stale += [''] * (24 - len(stale))
+    stale[-1] = '$'
+    stale[len(stale) - 2] = ''
+    listing = ['BIN', 'BSEG', 'T2', 'USR', '$']
+    listing += [''] * (24 - len(listing))
+    listing[-1] = '$'
+    listing[4] = ''
+    stub = ['T2', '$'] + [''] * 22
+    stub[-1] = '$'
+    assert not fresh_listing(stale), 'a stale T2 passed as a listing'
+    assert not fresh_listing(stub), 'a prompt with no listing passed'
+    assert fresh_listing(listing), 'a real listing was refused'
+    print('[check-more] fresh-listing predicate: stale T2 and an empty '
+          'return refused, a real listing accepted')
+
+
 def type_(client, text):
     client.call_tool('type', {'text': text})
 
@@ -292,6 +320,7 @@ def verify_untouched(disk):
 
 
 def main():
+    selftest_fresh()
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 2
@@ -402,10 +431,13 @@ def main():
 
         # 7. a short pipe exits by itself
         type_(client, 'ls | more\r')
-        rs = wait_for(client, lambda rs: at_prompt(rs)
-                      and 'T2' in after_echo(rs, 'ls | more'),
+        # KSPACE3 (2026-11-08): the boot volume's root gained /BSEG, so
+        # the listing is 23 rows and the typed command line has scrolled
+        # off the top by the time the prompt returns; do not look for
+        # the echo, look at the whole glass
+        rs = wait_for(client, fresh_listing,
                       'ls | more back at the prompt')
-        if '--More--' in after_echo(rs, 'ls | more'):
+        if any('--More--' in r for r in rs):
             raise AssertionError('a listing that fits still prompted')
         print('[check-more] ls | more: fits, no prompt')
 

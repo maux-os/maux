@@ -1,15 +1,119 @@
-.\" mkfifo.1 -- maux's stub for the POSIX mkfifo(1) utility, which
-.\" this tree does not provide. An original page (this project's own
-.\" text), so it carries no third-party notice -- MIT like the code,
-.\" same posture as env.1/man.1. Recorded in docs/POSIX-GAPS.md sec
-.\" 5 ("Not applicable, and why") so the omission is not re-
-.\" litigated. Rendered at build time to build/man/MKFIFO.TXT and
-.\" staged on the play image as /usr/man/MKFIFO.
-.TH MKFIFO 1 "September 17, 2026" maux
+.\" Derived from FreeBSD 2.2.6 mkfifo(1) (4.4BSD, @(#)mkfifo.1 8.2 (Berkeley) 1/5/94).
+.\" Source: https://raw.githubusercontent.com/freebsd/freebsd-src/release/2.2.6/usr.bin/mkfifo/mkfifo.1
+.\" Retrieved 2026-11-05; archived response SHA256: c55436f666c1149659790876270332fb014d347c34b3bfaf11f09a6a4acd9d75
+.\" Licence: Berkeley file-local grant; see BSD-LICENSE and licenses(1).
+.\" Search: no Research (V1-V7), 2BSD or 4.3BSD page exists (the command is POSIX.2, 4.4BSD); this is the earliest located page carrying an explicit notice.
+.\" maux adaptations, 2026-11-05: V7 man macros, ProDOS node semantics, binding, errors, no -m.
+.\" Rendered by make man-pages; staged on play image in /usr/man/.
+.\" Copyright (c) 1990, 1993
+.\" The Regents of the University of California.  All rights reserved.
+.\"
+.\" This code is derived from software contributed to Berkeley by
+.\" the Institute of Electrical and Electronics Engineers, Inc.
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\" 3. All advertising materials mentioning features or use of this software
+.\"    must display the following acknowledgement:
+.\" This product includes software developed by the University of
+.\" California, Berkeley and its contributors.
+.\" 4. Neither the name of the University nor the names of its contributors
+.\"    may be used to endorse or promote products derived from this software
+.\"    without specific prior written permission.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.\"     @(#)mkfifo.1	8.2 (Berkeley) 1/5/94
+.\"
+.TH MKFIFO 1 "November 5, 2026" maux
 .SH NAME
-mkfifo \- make FIFO special files
+mkfifo \- make named pipes
+.SH SYNOPSIS
+.B mkfifo
+[
+.B \-\-
+]
+.I file ...
 .SH DESCRIPTION
 .I Mkfifo
-is not provided on maux.
-ProDOS has no hard links, no symbolic links, and no named pipes
-(docs/ANACHRONISMS.md sec W2).
+creates the FIFOs requested, in the order specified.
+A FIFO is a named pipe that unrelated processes open by name.
+The node is an empty ProDOS file of type $F1 and auxiliary type $F1F0
+(listed as
+.B FIF
+by
+.IR ls (1),
+and true for
+.BR "test \-p" );
+the data written to it never touches the disk, and the node stays until it is
+removed with
+.IR rm (1).
+.I Mkfifo
+requires write permission in the parent directory (a read-only volume or
+/dev refuses).
+.PP
+Opening a FIFO never blocks: the first
+.IR read (2)
+or
+.IR write (2)
+waits until the other end is BOUND (an open with no read or write
+intent is not an end until it is used).
+With both ends open it behaves as a pipe: the 255-byte ring, end-of-file
+when the last writer has closed, an error for a write with no reader.
+A write of 255 bytes or less is never split.
+.PP
+A failed operand is reported (a name that exists says
+.BR "File exists" )
+and the remaining operands are attempted.
+A first operand of exactly
+.B \-\-
+ends option parsing and is skipped, so a name beginning with a minus
+sign can follow it (ProDOS may still refuse the name).
+There is no
+.B \-m
+option: ProDOS has no permission modes.
+For example:
+.PP
+.B mkfifo q; cat q &
+.br
+.B echo hello > q
+.SH BUGS
+.IR More (1)
+cannot page a FIFO.
+A shell built-in that reads or writes a FIFO with no peer waits inside the
+shell itself, and
+.B ^C
+does not free it.
+Removing or renaming a FIFO that a process has open is refused, as for any
+open file.
+.SH STANDARDS
+The
+.I mkfifo
+utility is expected to be IEEE Std 1003.2 (POSIX.2) compliant,
+except that there is no \fB\-m\fP option.
+.SH HISTORY
+The
+.I mkfifo
+command appeared in 4.4BSD.
+.SH FILES
+/usr/man/MKFIFO  this page
+.SH "SEE ALSO"
+ls(1), rm(1), cp(1), mv(1), sh(1), pipe(2)
+.SH DIAGNOSTICS
+Exit status is 0 if every node was made, 1 if any could not be, 2 for usage errors.

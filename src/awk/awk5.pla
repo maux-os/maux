@@ -1,0 +1,1107 @@
+//
+// awk5.pla -- arrays, fields, the evaluator and the statement executor.
+//
+//   array object: size +0, element count +2, bucket table +4 (size words)
+//   array element: next +0, key (Pascal string) +2, value cell +4 (13 bytes)
+//
+// Hashing, growth (x4 when the count exceeds twice the size) and insertion at the head of
+// the bucket follow the oracle exactly, so "for (k in a)" visits in the same order.
+//
+def vcell(slot)#1
+    return *(vcl + slot * 2)
+end
+def anew()#1
+    word a
+
+    a = mal(6)
+    *a = NSYMTAB
+    *(a + 2) = 0
+    *(a + 4) = mal(NSYMTAB * 2)
+    memset(*(a + 4), 0, NSYMTAB * 2)
+    return a
+end
+def afind(a, key)#1
+    word e
+
+    e = *(*(a + 4) + hashstr(key, *a) * 2)
+    while e
+        if scmp(*(e + 2), key) == 0
+            return e
+        fin
+        e = *e
+    loop
+    return 0
+end
+def agrow(a)#0
+    word nsz, np, i, e, nx, h
+
+    nsz = *a * 4
+    np = mal(nsz * 2)
+    memset(np, 0, nsz * 2)
+    for i = 0 to *a - 1
+        e = *(*(a + 4) + i * 2)
+        while e
+            nx = *e
+            h = hashstr(*(e + 2), nsz)
+            *e = *(np + h * 2)
+            *(np + h * 2) = e
+            e = nx
+        loop
+    next
+    fre(*(a + 4))
+    *(a + 4) = np
+    *a = nsz
+end
+// a new element for key (copied), value uninitialised; returns the element
+def ains(a, key)#1
+    word e, h
+
+    e = mal(18)
+    ^(e + 17) = 0
+    *(e + 2) = sdup(key)
+    ^(e + 4) = F_NUM | F_STR
+    *(e + 5) = @emptystr
+    numset(e + 7, 0, 0)
+    *(a + 2) = *(a + 2) + 1
+    if *(a + 2) > *a * 2
+        agrow(a)
+    fin
+    h = hashstr(key, *a) * 2
+    *e = *(*(a + 4) + h)
+    *(*(a + 4) + h) = e
+    return e
+end
+def aref(a, key)#1
+    word e
+
+    e = afind(a, key)
+    if not e
+        e = ains(a, key)
+    fin
+    return e + 4
+end
+// While a for-in is walking an array, a deleted element's shell outlives the delete (the walker may
+// hold it as its next pointer): the key and value go now, the shell is marked dead (byte 17 of the
+// element, which no cell flag shares), keeps its next link, and its key word becomes the link of the
+// graveyard.  An element is 18 bytes: next 0, key 2, value cell 4..16, dead mark 17.
+def efree(e)#0
+    fre(*(e + 2))
+    cfree(e + 4)
+    if iterdep
+        ^(e + 17) = 1
+        *(e + 2) = grave
+        grave = e
+        return
+    fin
+    fre(e)
+end
+def adel(a, key)#0
+    word e, prev, h
+
+    h = hashstr(key, *a) * 2
+    prev = 0
+    e = *(*(a + 4) + h)
+    while e
+        if scmp(*(e + 2), key) == 0
+            if prev
+                *prev = *e
+            else
+                *(*(a + 4) + h) = *e
+            fin
+            *(a + 2) = *(a + 2) - 1
+            efree(e)
+            return
+        fin
+        prev = e
+        e = *e
+    loop
+end
+// empty the array and return its table to the initial size
+def aclr(a)#0
+    word i, e, nx
+
+    for i = 0 to *a - 1
+        e = *(*(a + 4) + i * 2)
+        while e
+            nx = *e
+            efree(e)
+            e = nx
+        loop
+    next
+    fre(*(a + 4))
+    *a = NSYMTAB
+    *(a + 2) = 0
+    *(a + 4) = mal(NSYMTAB * 2)
+    memset(*(a + 4), 0, NSYMTAB * 2)
+end
+// the array object of variable slot s, turning a pristine uninitialised variable into one
+def arrof(s)#1
+    word c
+
+    c = vcell(s)
+    if ^c & F_ARR
+        return *(c + 1)
+    fin
+    if ^c == (F_NUM | F_STR) and *(c + 1) == @emptystr
+        ^c = F_ARR
+        *(c + 1) = anew()
+        return *(c + 1)
+    fin
+    fatal("can't use a scalar as an array")
+    return 0
+end
+//
+// ---- small helpers -----------------------------------------------------------
+//
+// the value of c as an int16 (clamped): field numbers, substr positions, ...
+def toint(c)#1
+    word lo, hi
+
+    if ^c & F_NUM
+        lo, hi = numtoi(c + 3)
+    else
+        lo, hi = numtoi(tonum(c))
+    fin
+    if hi > 0 or (hi == 0 and lo < 0)
+        return 32767
+    elsif hi < -1 or (hi == -1 and lo >= 0)
+        return -32768
+    fin
+    return lo
+end
+// c := the 10-byte number at v (the string is dropped)
+def csetn(c, v)#0
+    cfree(c)
+    ^c = ^c | F_NUM
+    memcpy(c + 3, v, 10)
+end
+//
+// ---- fields -------------------------------------------------------------
+//
+def fldcell(i)#1
+    return fcl + i * CELLSZ
+end
+// $0 changed (or read): refresh the $0 cell
+def rec0()#0
+    cfree(fcl)
+    ^fcl = ^fcl | F_STR | F_MAYBE
+    *(fcl + 1) = recbuf
+end
+def fldclr()#0
+    word i, c
+
+    for i = 1 to nfv
+        c = fcl + i * CELLSZ
+        if ^c & F_OWN
+            fre(*(c + 1))
+        fin
+        ^c = 0
+    next
+    nfv = 0
+    donefld = 0
+end
+// the FS that splits the record now being read or assigned: copied once per change (the oracle's
+// savefs), in a block of its own size
+def fsnap()#0
+    word s
+
+    if not fsclean
+        s = cstr(vcell(VS_FS))
+        if fsbuf
+            fre(fsbuf)
+        fin
+        fsbuf = mal(^s + 2)
+        memcpy(fsbuf, s, ^s + 2)
+        fsclean = 1
+    fin
+end
+// a new $0 from the Pascal string s (copied)
+def setrec(s)#0
+    fsnap()
+    fldclr()
+    memcpy(recbuf, s, ^s + 2)
+    recdirty = 0
+    rec0()
+end
+def addfld(p, n)#0
+    word c
+
+    if nfv >= MAXF
+        manyf()
+    fin
+    nfv++
+    c = fldcell(nfv)
+    cfree(c)
+    ^c = ^c | F_STR | F_MAYBE
+    *(c + 1) = fq
+    ^fq = n
+    memcpy(fq + 1, p, n)
+    ^(fq + n + 1) = 0
+    fq = fq + n + 2
+end
+def fsplit()#0
+    word p, e, sep
+
+    donefld = 1
+    nfv = 0
+    fq = fbuf
+    p = recbuf + 1
+    e = p + ^recbuf
+    sep = ^fsbuf
+    if sep == 1
+        sep = ^(fsbuf + 1)
+        if sep == ' '
+            sep = 0
+        fin
+        nfv = fldsplit(recbuf + 1, ^recbuf, sep, fbuf, fcl + CELLSZ)
+        if nfv == $FF
+            nfv = 0
+            manyf()
+        fin
+    elsif sep == 0
+        while p < e
+            addfld(p, 1)
+            p++
+        loop
+    else
+        refsplit(recdyn(fsbuf), recbuf, @addfld)
+    fin
+end
+def csetnr(c, lo, hi)#0
+    cfree(c)
+    ^c = ^c | F_NUM
+    numset(c + 3, lo, hi)
+end
+// NF, NR and FNR are kept apart from their cells; a read or an assignment target refreshes the cell
+def vrefresh(i)#0
+    if i == VS_NF
+        nfget()
+    elsif i == VS_NR
+        csetnr(vcell(i), nrlo, nrhi)
+    else
+        csetnr(vcell(i), fnrlo, fnrhi)
+    fin
+end
+def nfget()#0
+    if not donefld
+        fsplit()
+    fin
+    if nfshown <> nfv
+        cint(vcell(VS_NF), nfv)
+        nfshown = nfv
+    fin
+end
+def recbuild()#0
+    word i, n, o, c, s
+
+    o = cstr(vcell(VS_OFS))
+    n = 0
+    for i = 1 to nfv
+        c = fldcell(i)
+        s = cstr(c)
+        if n + ^s + ^o > 255
+            lim255("record too long")
+        fin
+        if i > 1
+            memcpy(recbuf + 1 + n, o + 1, ^o)
+            n = n + ^o
+        fin
+        memcpy(recbuf + 1 + n, s + 1, ^s)
+        n = n + ^s
+    next
+    ^recbuf = n
+    ^(recbuf + n + 1) = 0
+    recdirty = 0
+    rec0()
+end
+def getfld(i)#1
+    if i == 0
+        if recdirty
+            recbuild()
+        fin
+        return fcl
+    fin
+    if i < 0
+        fatal("trying to access out of range field")
+    fin
+    if not donefld
+        fsplit()
+    fin
+    if i > nfv
+        return fempty
+    fin
+    return fldcell(i)
+end
+// the cell of $i for assignment (extends the record)
+def fldset(i)#1
+    word j, c
+
+    if i < 0 or i > MAXF
+        fatal("field index out of range (40 at most)")
+    fin
+    if i == 0
+        if recdirty
+            recbuild()
+        fin
+        return fcl
+    fin
+    if not donefld
+        fsplit()
+    fin
+    if i > nfv
+        for j = nfv + 1 to i
+            c = fldcell(j)
+            cfree(c)
+            ^c = ^c | F_STR
+            *(c + 1) = @emptystr
+        next
+        nfv = i
+    fin
+    recdirty = 1
+    return fldcell(i)
+end
+def setnf(n)#0
+    word j, c
+
+    if n < 0 or n > MAXF
+        fatal("NF out of range (40 at most)")
+    fin
+    if not donefld
+        fsplit()
+    fin
+    if n > nfv
+        for j = nfv + 1 to n
+            c = fldcell(j)
+            cfree(c)
+            ^c = ^c | F_STR
+            *(c + 1) = @emptystr
+        next
+    else
+        for j = n + 1 to nfv
+            cfree(fldcell(j))
+        next
+    fin
+    nfv = n
+    recdirty = 1
+end
+//
+// ---- variables with side effects -----------------------------------------
+//
+// after the cell of lvalue node n was assigned: keep the machinery in step
+def aftset(n, c)#0
+    if ^n == N_VAR
+        aftslot(^(n + 1), c)
+    elsif ^n == N_FLD
+        if c == fcl
+            setrec(cstr(c))
+        fin
+    fin
+end
+def lvcell(n)#1
+    word c, k, i
+
+    when ^n
+        is N_VAR
+            i = ^(n + 1)
+            if i < 3
+                vrefresh(i)
+            fin
+            c = vcell(i)
+            if ^c & F_ARR
+                noarr()
+            fin
+            return c
+        is N_FLD
+            c = ev(*(n + 2))
+            i = toint(c)
+            relc(c)
+            return fldset(i)
+        is N_IDX
+            k = subkey(*(n + 2))
+            c = aref(arrof(^(n + 1)), k)
+            fre(k)
+            return c
+    wend
+    fatal("syntax error: an assignment target is not a variable")
+    return 0
+end
+// the subscript string (owned) of the expression list at l
+def subkey(l)#1
+    word s, c, p, u, sep
+
+    s = 0
+    while l
+        c = ev(l)
+        p = cstr(c)
+        if s
+            sep = cstr(vcell(VS_SUBSEP))
+            u = snew(^s + ^sep + ^p)
+            memcpy(u + 1, s + 1, ^s)
+            memcpy(u + 1 + ^s, sep + 1, ^sep)
+            memcpy(u + 1 + ^s + ^sep, p + 1, ^p)
+            fre(s)
+            s = u
+        else
+            s = sdup(p)
+        fin
+        relc(c)
+        l = *(l + 8)
+    loop
+    return s
+end
+//
+// ---- the evaluator --------------------------------------------------------
+//
+def asgn(n)#1
+    word op, r, c, v
+    byte w[10]
+
+    op = ^(n + 1)
+    r = *(n + 4)
+    if ^r == N_FLD
+        r = quickfld(r)         // $i of a split record: no dispatch
+        if not r
+            r = ev(*(n + 4))
+        fin
+    else
+        r = ev(r)
+    fin
+    // a plain user variable: no special-variable hook, no cell to look up
+    c = *(n + 2)
+    if ^c == N_VAR and ^(c + 1) > VS_ARGV
+        c = *(vcl + ^(c + 1) * 2)
+        if op == 0 and not (^c & F_ARR)
+            cset(c, r)
+            if ^r & F_TEMP
+                relc(r)
+            fin
+            return c
+        elsif op and op <= 3 and ^c == F_NUM            // += -= *= in place; the rest take the general path
+            v = tonum(r)
+            when op
+                is 1
+                    numadd(c + 3, c + 3, v)
+                    break
+                is 2
+                    numsub(c + 3, c + 3, v)
+                    break
+                otherwise
+                    nummul(c + 3, c + 3, v)
+            wend
+            if ^r & F_TEMP
+                relc(r)
+            fin
+            return c
+        fin
+    fin
+    c = lvcell(*(n + 2))
+    if op == 0
+        cset(c, r)
+    else
+        memcpy(@w, tonum(c), 10)
+        v = tonum(r)
+        when op
+            is 1
+                numadd(@w, @w, v)
+                break
+            is 2
+                numsub(@w, @w, v)
+                break
+            is 3
+                nummul(@w, @w, v)
+                break
+            is 4
+                if numdiv(@w, @w, v)
+                    fatal("division by zero in /=")
+                fin
+                break
+            is 5
+                if nummod(@w, @w, v)
+                    fatal("division by zero in %=")
+                fin
+                break
+            otherwise
+                powg(@w, @w, v)
+        wend
+        csetn(c, @w)
+    fin
+    relc(r)
+    aftset(*(n + 2), c)
+    return c
+end
+// d := a ^ b for an integral exponent (the oracle's ipow: repeated squaring, the same
+// multiplication order); a non-integral exponent is refused
+def powg(d, a, b)#0
+    word lo, hi, k, bit, started, neg
+    byte x[10], v[10], t[10]
+
+    numtrunc(@t, b)
+    if numcmp(@t, b)
+        refuse("a non-integral exponent")
+    fin
+    lo, hi = numtoi(b)
+    neg = hi < 0
+    if neg
+        // the magnitude: 0 - (hi:lo)
+        lo = -lo
+        hi = ~hi
+        if lo == 0
+            hi++
+        fin
+    fin
+    memcpy(@x, a, 10)
+    numset(@v, 1, 0)
+    started = 0
+    for k = 31 downto 0
+        if k >= 16
+            bit = (hi >> (k - 16)) & 1
+        else
+            bit = (lo >> k) & 1
+        fin
+        if started or bit
+            started = 1
+            if bit
+                nummul(@t, @x, @v)
+                nummul(@v, @t, @v)
+            else
+                nummul(@v, @v, @v)
+            fin
+        fin
+    next
+    if neg
+        numset(@t, 1, 0)
+        if numdiv(@v, @t, @v)
+            numparse(@v, "1e999" + 1, 5)
+        fin
+    fin
+    memcpy(d, @v, 10)
+end
+def arith(n)#1
+    word t, it, c, v, op
+
+    t = tmp()
+    c = ev(*(n + 2))
+    memcpy(t + 3, tonum(c), 10)
+    relc(c)
+    ^t = ^t | F_NUM
+    it = *(n + 4)
+    while it
+        op = ^(it + 1)
+        c = ev(*(it + 2))
+        v = tonum(c)
+        when op
+            is '+'
+                numadd(t + 3, t + 3, v)
+                break
+            is '-'
+                numsub(t + 3, t + 3, v)
+                break
+            is '*'
+                nummul(t + 3, t + 3, v)
+                break
+            is '/'
+                if numdiv(t + 3, t + 3, v)
+                    fatal("division by zero")
+                fin
+                break
+            otherwise
+                if nummod(t + 3, t + 3, v)
+                    fatal("division by zero in %")
+                fin
+        wend
+        relc(c)
+        it = *(it + 8)
+    loop
+    return t
+end
+def catn(n)#1
+    word s, c, p, it, u, t
+
+    c = ev(*(n + 2))
+    s = sdup(cstr(c))
+    relc(c)
+    it = *(n + 4)
+    while it
+        c = ev(*(it + 2))
+        p = cstr(c)
+        u = snew(^s + ^p)
+        memcpy(u + 1, s + 1, ^s)
+        memcpy(u + 1 + ^s, p + 1, ^p)
+        fre(s)
+        s = u
+        relc(c)
+        it = *(it + 8)
+    loop
+    t = tmp()
+    cown(t, s)
+    return t
+end
+def incdec(n)#1
+    word x, lv, c, t
+    byte w[10]
+
+    x = ^(n + 1)
+    lv = *(n + 2)
+    // a plain numeric user variable whose old value is not wanted: counted in place
+    if ^lv == N_VAR and ^(lv + 1) > VS_ARGV and not (x & 1)
+        c = *(vcl + ^(lv + 1) * 2)
+        if ^c == F_NUM
+            if x & 2
+                numsub(c + 3, c + 3, @v1)
+            else
+                numadd(c + 3, c + 3, @v1)
+            fin
+            return c
+        fin
+    fin
+    c = lvcell(lv)
+    memcpy(@w, tonum(c), 10)
+    if x & 1
+        t = tmp()
+        ^t = ^t | F_NUM
+        memcpy(t + 3, @w, 10)
+    else
+        t = c
+    fin
+    numset(@v1, 1, 0)
+    if x & 2
+        numsub(@w, @w, @v1)
+    else
+        numadd(@w, @w, @v1)
+    fin
+    csetn(c, @w)
+    aftset(lv, c)
+    return t
+end
+// a regex match node: 0 / 1
+def matchop(n)#1
+    word c, s, re, prog, r, d
+
+    if *(n + 2)
+        c = ev(*(n + 2))
+    else
+        c = getfld(0)
+    fin
+    s = cstr(c)
+    re = *(n + 4)
+    if ^re == N_RE
+        prog = *(re + 2)
+        r = rmatch(prog, s, 0)
+    else
+        d = ev(re)
+        r = rmatch(recdyn(cstr(d)), s, 0)
+        relc(d)
+    fin
+    relc(c)
+    if ^(n + 1)
+        return r == 0
+    fin
+    return r <> 0
+end
+def cond(n)#1
+    word c, d, i, r, it
+
+    r = 0
+    when ^n
+        is N_CMP
+            c = ev(*(n + 2))
+            d = ev(*(n + 4))
+            i = ccmp(c, d)
+            if ^c & F_TEMP
+                relc(c)
+            fin
+            if ^d & F_TEMP
+                relc(d)
+            fin
+            when ^(n + 1)
+                is 0
+                    r = i < 0
+                    break
+                is 1
+                    r = i <= 0
+                    break
+                is 2
+                    r = i == 0
+                    break
+                is 3
+                    r = i <> 0
+                    break
+                is 4
+                    r = i > 0
+                    break
+                otherwise
+                    r = i >= 0
+            wend
+            break
+        is N_AND
+            r = cond(*(n + 2))
+            it = *(n + 4)
+            while r and it
+                r = cond(*(it + 2))
+                it = *(it + 8)
+            loop
+            break
+        is N_OR
+            r = cond(*(n + 2))
+            it = *(n + 4)
+            while not r and it
+                r = cond(*(it + 2))
+                it = *(it + 8)
+            loop
+            break
+        is N_NOT
+            r = not cond(*(n + 2))
+            break
+        is N_MAT
+            r = matchop(n)
+            break
+        is N_IN
+            c = subkey(*(n + 2))
+            r = afind(arrof(^(n + 1)), c) <> 0
+            fre(c)
+            break
+        otherwise
+            c = ev(n)
+            r = truth(c)
+            relc(c)
+    wend
+    return r <> 0
+end
+// $i for an index that is a constant or a user variable already holding a number, with the record
+// split and the field there: the field's cell; else 0 (the general path decides, errors included)
+def quickfld(n)#1
+    word c, lo, hi
+
+    c = *(n + 2)
+    if ^c == N_CON
+        c = *(c + 2)
+    elsif ^c == N_VAR and ^(c + 1) > VS_ARGV
+        c = *(vcl + ^(c + 1) * 2)
+    else
+        return 0
+    fin
+    if donefld and ^c & F_NUM
+        lo, hi = numtoi(c + 3)
+        if hi == 0 and lo > 0 and lo <= nfv
+            return fcl + lo * CELLSZ
+        fin
+    fin
+    return 0
+end
+def ev(n)#1
+    word c, t, i, k, r
+
+    // the leaves need no stack check and no dispatch
+    t = ^n
+    if t <= N_FLD               // N_CON, N_VAR, N_FLD are the first three node types
+        if t == N_CON
+            return *(n + 2)
+        elsif t == N_VAR
+            i = ^(n + 1)
+            if i >= 3
+                r = *(vcl + i * 2)
+                if not (^r & F_ARR)
+                    return r
+                fin
+            elsif i == 0 and donefld and nfshown == nfv
+                return *vcl         // NF, already split and shown
+            fin
+        else
+            r = quickfld(n)
+            if r
+                return r
+            fin
+        fin
+    fin
+    if not stkok(STK_REC)
+        deep()
+    fin
+    r = 0
+    when ^n
+        is N_CON
+            r = *(n + 2)
+            break
+        is N_VAR
+            i = ^(n + 1)
+            if i < 3
+                vrefresh(i)
+            fin
+            r = vcell(i)
+            if ^r & F_ARR
+                fatal("can't read the value of an array name")
+            fin
+            break
+        is N_FLD
+            c = ev(*(n + 2))
+            i = toint(c)
+            relc(c)
+            r = getfld(i)
+            break
+        is N_IDX
+            k = subkey(*(n + 2))
+            r = aref(arrof(^(n + 1)), k)
+            fre(k)
+            break
+        is N_ASG
+            r = asgn(n)
+            break
+        is N_CND
+            if cond(*(n + 2))
+                r = ev(*(n + 4))
+            else
+                r = ev(*(n + 6))
+            fin
+            break
+        is N_AND
+        is N_OR
+        is N_NOT
+        is N_CMP
+        is N_MAT
+        is N_IN
+            t = tmp()
+            cint(t, cond(n) ?? 1 :: 0)
+            r = t
+            break
+        is N_NEG
+            c = ev(*(n + 2))
+            t = tmp()
+            ^t = ^t | F_NUM
+            numneg(t + 3, tonum(c))
+            relc(c)
+            r = t
+            break
+        is N_POS
+            c = ev(*(n + 2))
+            t = tmp()
+            ^t = ^t | F_NUM
+            memcpy(t + 3, tonum(c), 10)
+            relc(c)
+            r = t
+            break
+        is N_POW
+            c = ev(*(n + 2))
+            t = tmp()
+            ^t = ^t | F_NUM
+            memcpy(t + 3, tonum(c), 10)
+            relc(c)
+            c = ev(*(n + 4))
+            powg(t + 3, t + 3, tonum(c))
+            relc(c)
+            r = t
+            break
+        is N_ARI
+        is N_MUL
+            r = arith(n)
+            break
+        is N_CAT
+            r = catn(n)
+            break
+        is N_INC
+            r = incdec(n)
+            break
+        is N_BLT
+            r = bltin(n)
+            break
+        otherwise
+            ierr()
+    wend
+    return r
+end
+//
+// ---- statements ----------------------------------------------------------------
+//
+def ex(n)#1
+    word c, it, r, i, a, e, nx, kc, arr
+
+    if ^n == S_EXP              // the commonest statement: ev checks the stack itself
+        c = *(n + 2)
+        if ^c == N_INC
+            c = incdec(c)
+        else
+            c = ev(c)
+        fin
+        if ^c & F_TEMP
+            relc(c)
+        fin
+        return 0
+    fin
+    if not stkok(STK_REC)
+        deep()
+    fin
+    r = 0
+    when ^n
+        is S_EXP
+            c = ev(*(n + 2))
+            relc(c)
+            break
+        is S_PRT
+            doprint(n)
+            break
+        is S_BLK
+            it = *(n + 2)
+            while it
+                r = ex(it)
+                if r
+                    break
+                fin
+                it = *(it + 8)
+            loop
+            break
+        is S_IF
+            if cond(*(n + 2))
+                r = ex(*(n + 4))
+            elsif *(n + 6)
+                r = ex(*(n + 6))
+            fin
+            break
+        is S_WHL
+            while cond(*(n + 2))
+                r = ex(*(n + 4))
+                if r == X_BRK
+                    r = 0
+                    break
+                elsif r == X_CNT
+                    r = 0
+                elsif r
+                    break
+                fin
+            loop
+            break
+        is S_DO
+            repeat
+                r = ex(*(n + 2))
+                if r == X_BRK
+                    r = 0
+                    break
+                elsif r == X_CNT
+                    r = 0
+                elsif r
+                    break
+                fin
+            until not cond(*(n + 4))
+            break
+        is S_FOR
+            if *(n + 2)
+                r = ex(*(n + 2))
+            fin
+            // loop invariants once: the condition, the body statement (0 when it does nothing) and
+            // its expression when it is one, the step statement and its expression
+            it = *(n + 6)
+            i = *(n + 4)
+            nx = *(it + 4)
+            kc = *(it + 2)
+            a = 0
+            e = 0
+            if ^nx == S_EXP
+                a = *(nx + 2)
+            elsif ^nx == S_NOP
+                nx = 0
+            fin
+            if kc and ^kc == S_EXP
+                e = *(kc + 2)
+            fin
+            while not i or cond(i)
+                if a                    // the body is an expression: no ex call
+                    if ^a == N_INC
+                        c = incdec(a)
+                    else
+                        c = ev(a)
+                    fin
+                    if ^c & F_TEMP
+                        relc(c)
+                    fin
+                elsif nx
+                    r = ex(nx)
+                    if r == X_BRK
+                        r = 0
+                        break
+                    elsif r == X_CNT
+                        r = 0
+                    elsif r
+                        break
+                    fin
+                fin
+                if e
+                    if ^e == N_INC
+                        c = incdec(e)
+                    else
+                        c = ev(e)
+                    fin
+                    if ^c & F_TEMP
+                        relc(c)
+                    fin
+                elsif kc
+                    r = ex(kc)
+                fin
+            loop
+            break
+        is S_FIN
+            arr = arrof(^(n + 1))
+            i = 0
+            kc = 0
+            iterdep++
+            while i < *arr and not kc
+                e = *(*(arr + 4) + i * 2)
+                while e and not kc
+                    nx = *e
+                    if not ^(e + 17)
+                        c = lvcell(*(n + 2))
+                        cown(c, sdup(*(e + 2)))
+                        ^c = ^c | F_MAYBE
+                        aftset(*(n + 2), c)
+                        r = ex(*(n + 4))
+                        if r == X_BRK
+                            r = 0
+                            kc = 1
+                        elsif r == X_CNT
+                            r = 0
+                        elsif r
+                            kc = 1
+                        fin
+                    fin
+                    e = nx
+                loop
+                i++
+            loop
+            iterdep--
+            if not iterdep
+                while grave
+                    e = grave
+                    grave = *(e + 2)
+                    fre(e)
+                loop
+            fin
+            break
+        is S_BRK
+            r = X_BRK
+            break
+        is S_CNT
+            r = X_CNT
+            break
+        is S_NXT
+            r = X_NEXT
+            break
+        is S_EXT
+            if *(n + 2)
+                c = ev(*(n + 2))
+                excode = toint(c) & $FF
+                relc(c)
+            fin
+            r = X_EXIT
+            break
+        is S_DEL
+            if *(n + 2)
+                kc = subkey(*(n + 2))
+                adel(arrof(^(n + 1)), kc)
+                fre(kc)
+            else
+                aclr(arrof(^(n + 1)))
+            fin
+            break
+        is S_NOP
+            break
+        otherwise
+            ierr()
+    wend
+    return r
+end

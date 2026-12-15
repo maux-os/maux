@@ -26,6 +26,9 @@ List in long format: ProDOS type, size, modification date and name.
 There are no Unix ownership or rwx columns. A device entry under
 .I /dev
 shows BLK or CHR in the type column instead of a ProDOS file type.
+A FIFO (see
+.IR mkfifo (1))
+shows FIF.
 .TP
 .B \-t
 Sort by time modified, latest first.
@@ -40,7 +43,7 @@ Give allocated 512-byte blocks for each entry.
 List a directory itself, not its contents.
 .TP
 .B \-F
-Append / to directory names.
+Append / to directory names and | to FIFOs.
 .TP
 .B \-R
 Recursively list subdirectories in depth-first name order.

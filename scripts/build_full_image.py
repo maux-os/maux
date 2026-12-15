@@ -89,12 +89,16 @@ FULL_EXCLUDE = {}
 EXTRA_BINS = [n for n in bpi._makefile_utils()
               if n in bpi.PLAY_EXCLUDE and n not in FULL_EXCLUDE]
 
-#: the three tool names that ride in /bin beside UTILS (none is a UTILS
-#: member: nas and plasm are cooked images, ld has its own rule).
-FULL_EXTRA_NAMES = ('nas', 'ld', 'plasm')
+#: the four tool names that ride in /bin beside UTILS (none is a UTILS
+#: member: nas, plasm and awk are cooked images, ld has its own rule).
+FULL_EXTRA_NAMES = ('nas', 'ld', 'plasm', 'awk')
 NAS_CUT = os.path.join(ROOT, 'build', 'nas.cut')
 LD_BIN = os.path.join(ROOT, 'build', 'ld.bin')
 PLASM_CUT = os.path.join(ROOT, 'build', 'plasm.cut')
+AWK_CUT = os.path.join(ROOT, 'build', 'awk.cut')
+#: awk's two run-time files beside /usr/lib/SANE: the parser overlay and the regex engine
+AWK_LIBS = (('AWKP', os.path.join(ROOT, 'build', 'awkp.ovl')),
+            ('AWKRE', os.path.join(ROOT, 'build', 'awkre.bin')))
 #: Dave's hello.pla cooked by plascut on the host (Makefile HELLOPLA_CUT).
 HELLOPLA_CUT = os.path.join(ROOT, 'build', 'hellopla.cut')
 #: The tree's copy of Dave's header, the file check-plasma-examples (D2)
@@ -214,7 +218,7 @@ def stage_bins(fs=None):
     # The composer wrote NAS and LD upper-case (the MAKEFILE names them
     # that way; ProDOS lookup is case-insensitive). Re-write them in
     # the same case as every other /bin entry so `ls /bin` is uniform.
-    for name, path in zip(FULL_EXTRA_NAMES, (NAS_CUT, LD_BIN, PLASM_CUT)):
+    for name, path in zip(FULL_EXTRA_NAMES, (NAS_CUT, LD_BIN, PLASM_CUT, AWK_CUT)):
         if not fs.dry and not os.path.exists(path):
             raise SystemExit(f'build_full_image: missing {path}')
         for e in fs.ls(bindir):
@@ -501,6 +505,10 @@ def build(staged, mode='build'):
         ex = stage_examples()
         fx = stage_fixtures()
         mkdirs('/usr/lib/LIBA')
+        for lname, lpath in AWK_LIBS:
+            with open(lpath, 'rb') as f:
+                prodos.write(f'/usr/lib/{lname}', f.read(), file_type=0x06,
+                             aux_type=0, overwrite=True)
     finally:
         prodos.unmount(VOL)
 

@@ -49,6 +49,8 @@ bin/findtst.s EVOPARM none find -newer style probe
 bin/fold.s OPARM none no intent declared; not reviewed for read-only use (outside the follow/cat idiom)
 bin/grepbody.s OPARM ro input files AND the -f pattern file, read only; one parmlist, never written (OPEN-RW-2)
 bin/grepbody.s OPARM#2 ro input files AND the -f pattern file, read only; one parmlist, never written (OPEN-RW-2)
+bin/egrepbody.s OPARM ro input files AND the -f pattern file share one parmlist, read only, never written
+bin/egrepbody.s OPARM#2 ro second SC_OPEN site on the same parmlist, read only (OPEN-RW-2)
 bin/head.s OPARM ro reads its operand, prints to stdout (OPEN-RW-2)
 bin/joinopt.s O1PARM ro both operands, read only (OPEN-RO-2)
 bin/joinopt.s O2PARM ro both operands, read only (OPEN-RO-2)
@@ -113,3 +115,18 @@ liba/cptree2.s CPT_OP none cp -R / mv tree copy: source and destination share th
 liba/creat.s CR8_OPARM none creat(): truncates by handle, MUST stay no-intent
 liba/pathres.s PRS_OPARM none path resolution probe (directory)
 liba/readdir.s RD_OPARM none readdir opens a directory
+
+# PLASMA tools (PLA_DIRS in check_open_census.py): awk opens ONLY through openx(path,
+# count) in src/awk/awknum.pla, so every site is listed here by its enclosing def and the
+# count as written.  nas, plasm and the other PLASMA tools are not covered.
+awk/awk3.pla refill:OPEN_RO ro the -f program file: read through to its end, never written
+awk/awk6.pla nextsrc:OPEN_RO ro an input operand: awk only reads it, so it may share a file with one writer
+awk/awk6.pla loadfile:OPEN_RO ro /usr/lib/AWKRE, read into memory
+awk/awk6.pla loadovl:OPEN_RO ro /usr/lib/AWKP, the parser overlay, read into memory
+awk/awk6.pla ostream:OPEN_PLAIN none print > FILE: no intent, then SET_EOF 0 truncates it (the liba CREAT shape; a FIFO node binds as a write end there)
+awk/awk6.pla ostream:OPEN_PLAIN#2 none print > FILE, after CREATE of a missing file
+awk/awk6.pla ostream:OPEN_APPEND append print >> FILE: every write lands at the end (OAPPEND-1), so appenders share the file
+awk/awk6.pla ostream:OPEN_APPEND#2 append print >> FILE, after CREATE of a missing file
+awk/awknum.pla numinit:$83 ro /usr/lib/SANE, read once into the process language card
+test/awk/awknumt.pla run:OPEN_RO ro the AWKNUMT test tool's input file
+test/awk/awknumt.pla run:OPEN_PLAIN none the AWKNUMT test tool's output file

@@ -130,12 +130,7 @@ FILL_PTR    equ $F0          ;process ZP, the blob's own
 *---------------------------------------------------------------
 STAMP_MAIN  lda   LCBANK2_RAM
             lda   LCBANK2_RAM
-            ldy   #0
-:cp         lda   FFP_SYSC_ENT,y
-            sta   $FF00,y
-            iny
-            bne   :cp
-            rts
+            jmp   FFP_FILL                 ;ffstamp.s (KSPACE3)
 
 BOOT_CPY_PAR
             lda   #BC_KIND_MAIN
@@ -585,7 +580,9 @@ PAR_PROC_LEN equ PAR_PROC_END-PARENT_PROC
 * -- kernel past the old fence; 43 -> 44 on 2026-09-03,
 * -- VIDMODE V2.0's card store, 238 B over; processtest's
 * -- own 24->48 history is the precedent).
-            ds    $8200-*   ;60 -> 61 (2026-11-01: SGR 1
+            ds    $8400-*   ;61 -> 62 (2026-11-05: FIFO-1,
+                                     ;+605 B, 233 over $8200);
+                          ;60 -> 61 (2026-11-01: SGR 1
                                      ;gated on what the
                                      ;emphasis bit MEANS,
                                      ;+12 B kernel, 10 over --

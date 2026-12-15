@@ -1,0 +1,776 @@
+//
+// awk6.pla -- input records and files, output streams, print, the driver.
+//
+//
+// ---- text helpers ---------------------------------------------------------------
+//
+// a Pascal copy (owned) of the NUL-terminated maux (high-bit) string at p
+export def argstr(p)#1
+    word n, s
+
+    n = 0
+    while ^(p + n)
+        n++
+    loop
+    s = snew(n)
+    n = 0
+    while ^(p + n)
+        ^(s + n + 1) = ^(p + n) & $7F
+        n++
+    loop
+    return s
+end
+// the command-line argument i as a raw pointer
+def rawarg(i)#1
+    return *($0201 + i * 2)
+end
+// process the escape sequences of a command-line value (-v, -F, var=value): an owned string
+def qstr(s)#1
+    word i, n, c, v, k, r, o
+
+    r = mal(258)
+    n = 0
+    i = 1
+    while i <= ^s
+        c = ^(s + i)
+        i++
+        if c == '\\' and i <= ^s
+            c = ^(s + i)
+            i++
+            when c
+                is 'n'
+                    c = 10
+                    break
+                is 't'
+                    c = 9
+                    break
+                is 'r'
+                    c = 13
+                    break
+                is '\\'
+                    break
+                is '"'
+                    break
+                is '/'
+                    break
+                is 'a'
+                    c = 7
+                    break
+                is 'b'
+                    c = 8
+                    break
+                is 'f'
+                    c = 12
+                    break
+                is 'v'
+                    c = 11
+                    break
+                otherwise
+                    if c >= '0' and c <= '7'
+                        v = c - '0'
+                        k = 1
+                        while k < 3 and i <= ^s and ^(s + i) >= '0' and ^(s + i) <= '7'
+                            v = v * 8 + ^(s + i) - '0'
+                            i++
+                            k++
+                        loop
+                        c = v & $7F
+                    else
+                        ^(r + n + 1) = '\\'
+                        n++
+                    fin
+            wend
+        fin
+        ^(r + n + 1) = c
+        n++
+    loop
+    o = smk(r + 1, n)
+    fre(r)
+    return o
+end
+// itoa: n as a Pascal string in itb
+def itoa(n)#1
+    word i
+
+    i = 11
+    repeat
+        itb[i] = '0' + n % 10
+        n = n / 10
+        i--
+    until n == 0
+    itb[i] = 11 - i
+    return @itb + i
+end
+// var=value: does the NUL-terminated argument p have the form of an assignment?
+def isasg(p)#1
+    word i, c
+
+    c = ^p & $7F
+    if not isalp(c)
+        return 0
+    fin
+    i = 1
+    while TRUE
+        c = ^(p + i) & $7F
+        if c == '='
+            return i
+        fin
+        if not (isalp(c) or isdig(c))
+            return 0
+        fin
+        i++
+    loop
+    return 0
+end
+// assign the text after the = of the argument p (the name is p[0..k)) to the variable
+def doasg(p, k)#0
+    word nm, v, slot, c, t
+
+    nm = snew(k)
+    for c = 0 to k - 1
+        ^(nm + 1 + c) = ^(p + c) & $7F
+    next
+    slot = varslot(nm)
+    fre(nm)
+    t = argstr(p + k + 1)
+    v = qstr(t)
+    fre(t)
+    c = vcell(slot)
+    if ^c & F_ARR
+        noarr()
+    fin
+    cown(c, v)
+    ^c = ^c | F_MAYBE
+    aftslot(slot, c)
+end
+def aftslot(s, c)#0
+    when s
+        is VS_NF
+            nfshown = -1
+            setnf(toint(c))
+            break
+        is VS_NR
+            nrlo, nrhi = numtoi(tonum(c))
+            break
+        is VS_FNR
+            fnrlo, fnrhi = numtoi(tonum(c))
+            break
+        is VS_CONVFMT
+            cdef = scmp(cstr(c), @dfltfmt) == 0
+            cgen++
+            break
+        is VS_OFMT
+            odef = scmp(cstr(c), @dfltfmt) == 0
+            break
+        is VS_FS
+            fsclean = 0
+            break
+        is VS_ARGC
+            argchg = 1
+            break
+        is VS_RS
+            rsclean = 0
+    wend
+end
+//
+// ---- input ------------------------------------------------------------------------
+//
+// the next input source; 0 when there is none
+def nextsrc()#1
+    word p, k, s, c, e, ac, ah
+
+    while TRUE
+        // ARGV[1 .. ARGC-1] as they stand now: the program may have changed them (POSIX)
+        ac, ah = numtoi(tonum(vcell(VS_ARGC)))
+        if ah
+            ac = (ah < 0) ?? 0 :: 32767
+        fin
+        if argi >= ac
+            break
+        fin
+        e = afind(arrof(VS_ARGV), itoa(argi))
+        argi++
+        if not e
+            continue
+        fin
+        s = cstr(e + 4)
+        if ^s == 0
+            continue
+        fin
+        p = s + 1
+        k = isasg(p)
+        if k
+            doasg(p, k)
+            continue
+        fin
+        gotfile = 1
+        s = sdup(s)
+        if ^s == 1 and ^(s + 1) == '-'
+            ifd = 0
+        else
+            ifd = openx(s, OPEN_RO)
+            if not ifd
+                eput("awk: can't open file ")
+                eput(s)
+                eput("\n")
+                die(2)
+            fin
+        fin
+        c = vcell(VS_FILENAME)
+        cown(c, s)
+        ^c = ^c | F_MAYBE
+        fnrlo = 0
+        fnrhi = 0
+        ipos = 0
+        ifill = 0
+        rds[0] = 0
+        return 1
+    loop
+    if not gotfile
+        gotfile = 1
+        ifd = 0
+        ipos = 0
+        ifill = 0
+        rds[0] = 0
+        return 1
+    fin
+    return 0
+end
+// read one record into recbuf; -1 at the end of the current file
+def rdline()#1
+    word n, rs, s
+
+    if not rsclean
+        s = cstr(vcell(VS_RS))
+        if ^s == 0
+            refuse("paragraph mode (RS = \"\")")
+        elsif ^s > 1
+            refuse("an RS longer than one character")
+        fin
+        rsc = ^(s + 1) & $7F
+        rsclean = 1
+    fin
+    rs = rsc
+    n = 0
+    while TRUE
+        if ipos >= ifill
+            ifill = fileio:read(ifd, ibuf, 255)         // at most what one rdscan call takes
+            ipos = 0
+            if ifill == 0
+                if n
+                    break
+                fin
+                return -1
+            fin
+        fin
+        rdscan(ibuf + ipos, ifill - ipos, recbuf + 1 + n, 255 - n, rs, @rds)
+        ipos = ipos + rds[1]
+        n = n + rds[2]
+        if rds[3] == 1
+            break
+        elsif rds[3] == 2
+            lim255("input record too long")
+        fin
+    loop
+    ^recbuf = n
+    ^(recbuf + n + 1) = 0
+    return n
+end
+def getrec()#1
+    word ac, ah
+
+    if argchg                   // ARGC lowered below the open file's operand: that is the end of the input
+        argchg = 0
+        ac, ah = numtoi(tonum(vcell(VS_ARGC)))
+        if ifd > 0 and (ah < 0 or (ah == 0 and ac >= 0 and argi > ac))     // a negative ARGC too
+            fileio:close(ifd)
+            ifd = -1
+        fin
+    fin
+    while TRUE
+        if ifd < 0
+            if not nextsrc()
+                return 0
+            fin
+        fin
+        if rdline() >= 0
+            break
+        fin
+        if ifd > 0
+            fileio:close(ifd)
+        fin
+        ifd = -1
+    loop
+    if nfv
+        fldclr()
+    fin
+    donefld = 0
+    recdirty = 0
+    if ^fcl & F_OWN
+        fre(*(fcl + 1))
+    fin
+    ^fcl = F_STR | F_MAYBE
+    *(fcl + 1) = recbuf
+    fsnap()
+    nrlo++
+    if nrlo == 0
+        nrhi++
+    fin
+    fnrlo++
+    if fnrlo == 0
+        fnrhi++
+    fin
+    return 1
+end
+//
+// ---- output -------------------------------------------------------------------------
+//
+def ostream(rk, name)#1
+    word i, ref
+
+    if scmp(name, "/dev/stdout") == 0
+        return 0
+    elsif scmp(name, "/dev/stderr") == 0
+        if not os_buf[1]
+            os_buf[1] = mal(256)
+        fin
+        return 1
+    fin
+    for i = 2 to NOUT - 1
+        if os_ref[i] and scmp(os_name[i], name) == 0
+            return i
+        fin
+    next
+    for i = 2 to NOUT - 1
+        if not os_ref[i]
+            break
+        fin
+    next
+    if i >= NOUT
+        fatal("too many open output files")
+    fin
+    if rk == 1
+        ref = openx(name, OPEN_PLAIN)
+        if not ref
+            fileio:create(name, $04, 0)
+            ref = openx(name, OPEN_PLAIN)
+        fin
+        // `>` truncates the file it opened -- liba CREAT's and sh's shape: a FIFO node stays a
+        // node, a typed file keeps its type -- and a file that will not truncate (locked) is
+        // refused here, before a byte is written
+        if ref and fileio:seteof(ref, 0, 0)
+            fileio:close(ref)
+            ref = 0
+        fin
+    else
+        // `>>` declares append: the kernel seeks to the end before EVERY write (OAPPEND-1),
+        // so a second appender to the same file is not a collision
+        ref = openx(name, OPEN_APPEND)
+        if not ref
+            fileio:create(name, $04, 0)
+            ref = openx(name, OPEN_APPEND)
+        fin
+    fin
+    if not ref
+        eput("awk: can't redirect to ")
+        eput(name)
+        eput("\n")
+        die(2)
+    fin
+    os_name[i] = sdup(name)
+    os_buf[i] = mal(256)
+    os_cnt[i] = 0
+    os_ref[i] = ref
+    return i
+end
+// the string to print for a cell: numbers use OFMT
+def pstr(c)#1
+    if ^c & F_STR and not (^c & F_CCH)
+        return *(c + 1)
+    fin
+    return nstr(c + 3, 1)
+end
+def doprint(n)#0
+    word st, rk, a, c, o, s, first
+
+    st = 0
+    rk = ^(n + 1) >> 1
+    if rk
+        c = ev(*(n + 4))
+        st = ostream(rk, cstr(c))
+        relc(c)
+    fin
+    a = *(n + 2)
+    if ^(n + 1) & 1
+        sprintx(a, st)
+        return
+    fin
+    pmark = os_cnt[st]
+    pstream = st
+    if not a
+        s = ev0()
+        ostr(st, s)
+    else
+        first = 1
+        while a
+            c = ev(a)
+            if not first
+                ostr(st, cstr(vcell(VS_OFS)))
+            fin
+            first = 0
+            ostr(st, pstr(c))
+            relc(c)
+            a = *(a + 8)
+        loop
+    fin
+    ostr(st, cstr(vcell(VS_ORS)))
+    pmark = -1
+    if st == 1
+        oflush(1)
+    fin
+end
+// the string of $0
+def ev0()#1
+    return cstr(getfld(0))
+end
+//
+// ---- the driver ------------------------------------------------------------------------
+//
+def usage()#0
+    eput("usage: awk [-F fs][-v v=x][-f file | prog][file ...]\n")
+    die(2)
+end
+// ARGV and ARGC
+def mkargv()#0
+    word arr, i, c, k
+
+    arr = arrof(VS_ARGV)
+    c = aref(arr, itoa(0))
+    cown(c, sdup("awk"))
+    ^c = ^c | F_MAYBE
+    k = 1
+    // ARGV[1..] are the operands (the program text and the options are not in it)
+    i = argi
+    while i < argc
+        c = aref(arr, itoa(k))
+        cown(c, argstr(rawarg(i)))
+        ^c = ^c | F_MAYBE
+        k++
+        i++
+    loop
+    cint(vcell(VS_ARGC), k)
+    argi = 1                    // nextsrc walks ARGV from here
+end
+// the record loop: 1 if an exit statement ended it
+def mainloop()#1
+    word rule, a2, r, x
+
+    while getrec()
+        rule = rmain[0]
+        while rule
+            a2 = *(rule + 2)
+            r = 1
+            if a2
+                if ^a2 == N_RNG
+                    r = 0
+                    if not ^(a2 + 1)
+                        if cond(*(a2 + 2))
+                            ^(a2 + 1) = 1
+                        fin
+                    fin
+                    if ^(a2 + 1)
+                        if cond(*(a2 + 4))
+                            ^(a2 + 1) = 0
+                        fin
+                        r = 1
+                    fin
+                else
+                    r = cond(a2)
+                fin
+            fin
+            if r
+                if *(rule + 4)
+                    x = ex(*(rule + 4))
+                    if x == X_NEXT
+                        break
+                    elsif x == X_EXIT
+                        return 1
+                    fin
+                else
+                    ostr(0, ev0())
+                    ostr(0, cstr(vcell(VS_ORS)))
+                fin
+            fin
+            rule = *(rule + 8)
+        loop
+    loop
+    return 0
+end
+// read the file at path into memory at addr, at most max bytes: the count, -1 if it will not open
+def loadfile(path, addr, max)#1
+    word ref, n, k
+
+    ref = openx(path, OPEN_RO)
+    if not ref
+        return -1
+    fin
+    n = 0
+    while n < max
+        k = fileio:read(ref, addr + n, max - n)
+        if k == 0
+            break
+        fin
+        n = n + k
+    loop
+    fileio:close(ref)
+    return n
+end
+def libdie(what)#0
+    eput("awk: /usr/lib/")
+    eput(what)
+    eput("\n")
+    die(2)
+end
+// the parser overlay: /usr/lib/AWKP = base, entry, length, then the image (plascut --overlay)
+def loadovl()#0
+    word ref, n
+    byte hdr[6]
+
+    ref = openx("/usr/lib/AWKP", OPEN_RO)
+    if not ref
+        libdie("AWKP: cannot open")
+    fin
+    n = fileio:read(ref, @hdr, 6)
+    if n <> 6 or (hdr[0] | (hdr[1] << 8)) <> OVBASE
+        libdie("AWKP: bad overlay")
+    fin
+    ovlentry = hdr[2] | (hdr[3] << 8)
+    n = hdr[4] | (hdr[5] << 8)
+    // the image lands at OVBASE and must end below the engine's bss page region ($BF00)
+    if n > $1980 or ovlentry < OVBASE or ovlentry >= OVBASE + n
+        libdie("AWKP: overlay too long")
+    fin
+    if fileio:read(ref, OVBASE, n) <> n
+        libdie("AWKP: short read")
+    fin
+    fileio:close(ref)
+end
+// the whole program: scan the options (no allocation yet), start the number layer and the
+// engine, build the world, parse, run
+def run()#1
+    word i, k, p, n, c, r, rule, st, nv
+    word vopt[8]
+
+    argc = ^$0200
+    i = 1
+    nsrc = 0
+    nv = 0
+    fsarg = 0
+    while i < argc
+        p = rawarg(i)
+        if (^p & $7F) <> '-' or ^(p + 1) == 0
+            break
+        fin
+        k = ^(p + 1) & $7F
+        if k == '-'
+            if ^(p + 2) == 0
+                i++
+                break
+            fin
+            usage()
+        fin
+        if k == 'f' or k == 'F' or k == 'v'
+            if ^(p + 2)
+                p = p + 2
+            else
+                i++
+                if i >= argc
+                    usage()
+                fin
+                p = rawarg(i)
+            fin
+            i++
+            if k == 'f'
+                if nsrc >= 4
+                    usage()
+                fin
+                pk[nsrc] = 1
+                pv[nsrc] = p
+                nsrc++
+            elsif k == 'F'
+                fsarg = p
+            else
+                if nv >= 8
+                    usage()
+                fin
+                vopt[nv] = p
+                nv++
+            fin
+        else
+            usage()
+        fin
+    loop
+    if not nsrc
+        if i >= argc
+            usage()
+        fin
+        pk[0] = 0
+        pv[0] = rawarg(i)
+        nsrc = 1
+        i++
+    fin
+    argi = i
+    //
+    // the number layer first (the heap must still be untouched), then the arena
+    //
+    r = numinit()
+    if r == 1
+        libdie("SANE: cannot open")
+    elsif r == 2
+        libdie("SANE: not the FP6502 image")
+    elsif r
+        eput("awk: language-card glue missing or overwritten\n")
+        die(2)
+    fin
+    if numreleased() <> 1
+        eput("awk: internal error\n")
+        die(2)
+    fin
+    fhead = 0
+    ahi = heapalloc(heapavail())
+    alim = OVBASE                     // the top of the window is the parser's, then the engine's
+    numset(@v1, 1, 0)
+    numset(@zerocell, 0, 0)
+    nbuf = mal(130)
+    vnm = mal(MAXV * 2)
+    vcl = mal(MAXV * 2)
+    nvars = 0
+    p = @spnames
+    for k = 0 to NSPEC - 1
+        varslot(p)
+        p = p + ^p + 1
+    next
+    cdef = 1
+    odef = 1
+    cown(vcell(VS_FS), sdup(" "))
+    cown(vcell(VS_OFS), sdup(" "))
+    p = snew(1)
+    ^(p + 1) = 10
+    cown(vcell(VS_ORS), p)
+    p = snew(1)
+    ^(p + 1) = 10
+    cown(vcell(VS_RS), p)
+    p = snew(1)
+    ^(p + 1) = 28
+    cown(vcell(VS_SUBSEP), p)
+    cown(vcell(VS_CONVFMT), sdup("%.6g"))
+    cown(vcell(VS_OFMT), sdup("%.6g"))
+    cown(vcell(VS_FILENAME), sdup(""))
+    cint(vcell(VS_NR), 0)
+    cint(vcell(VS_FNR), 0)
+    cint(vcell(VS_RSTART), 0)
+    cint(vcell(VS_RLENGTH), -1)
+    cint(vcell(VS_NF), 0)
+    rbeg[0] = 0
+    rbeg[1] = 0
+    rend[0] = 0
+    rend[1] = 0
+    rmain[0] = 0
+    rmain[1] = 0
+    //
+    // the program: the parser overlay in, the parse, the overlay out, the engine in
+    //
+    loadovl()
+    ovlentry()#0
+    r = loadfile("/usr/lib/AWKRE", ENGBASE, ENGPAGES * 256)
+    if r <= 0
+        libdie("AWKRE: cannot read")
+    fin
+    // what is left of the top of the window joins the arena as one free block
+    r = ENGBASE + ENGPAGES * 256 + 256
+    *r = $BF00 - r
+    fre(r + 2)
+    //
+    // the run-time buffers and the field cells
+    //
+    recbuf = mal(258)
+    fbuf = mal(342)
+    ibuf = mal(256)
+    os_buf[0] = mal(256)
+    os_ref[0] = 1
+    os_ref[1] = 2
+    os_cnt[0] = 0
+    os_cnt[1] = 0
+    fcl = mal((MAXF + 1) * CELLSZ)
+    fempty = mal(CELLSZ)
+    ^fempty = F_STR
+    *(fempty + 1) = @emptystr
+    for k = 0 to MAXF
+        c = fldcell(k)
+        ^c = F_STR
+        *(c + 1) = @emptystr
+        numset(c + 3, 0, 0)
+    next
+    ^recbuf = 0
+    ^(recbuf + 1) = 0
+    rec0()
+    fsnap()
+    //
+    // -F, -v, ARGV
+    //
+    if fsarg
+        p = argstr(fsarg)
+        if ^p == 1 and ^(p + 1) == 't'
+            fre(p)
+            p = sdup("\t")
+        else
+            r = qstr(p)
+            fre(p)
+            p = r
+        fin
+        cown(vcell(VS_FS), p)
+        fsclean = 0                     // -F is not an assignment the hook saw
+    fin
+    mkargv()                    // before -v, so that -v ARGC=1 is not overwritten
+    for k = 0 to nv - 1
+        p = vopt[k]
+        n = isasg(p)
+        if not n
+            usage()
+        fin
+        doasg(p, n)
+    next
+    //
+    // run
+    //
+    excode = 0
+    ifd = -1
+    gotfile = 0
+    rds[0] = 0
+    r = 0
+    p = rbeg[0]
+    while p and r <> X_EXIT
+        r = ex(p)
+        p = *(p + 8)
+    loop
+    if r <> X_EXIT
+        if rmain[0] or rend[0]
+            mainloop()
+        fin
+    fin
+    r = 0
+    p = rend[0]
+    while p and r <> X_EXIT
+        r = ex(p)
+        p = *(p + 8)
+    loop
+    for i = 0 to NOUT - 1
+        if os_ref[i]
+            oflush(i)
+            if i > 1
+                fileio:close(os_ref[i])
+            fin
+        fin
+    next
+    return excode
+end

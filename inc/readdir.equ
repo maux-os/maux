@@ -24,6 +24,7 @@ RD_EOF      equ   20        ;3  EOF, little-endian, RAW
 RD_MDATE    equ   23        ;2  mod_date, little-endian, RAW
 RD_MTIME    equ   25        ;2  mod_time, little-endian, RAW
 RD_BLOCKS   equ   27        ;2  blocks_used, appended in old pad
+RD_AUX      equ   29        ;2  aux_type (FIFO-1 nodes)
 RD_SIZE     equ   32
 
 * -- docs/DEVFS.md, 2026-09-30: RD_STYPE_BLK/RD_STYPE_CHR moved

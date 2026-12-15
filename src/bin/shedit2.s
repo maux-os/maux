@@ -7,7 +7,8 @@
 * they were.
 *---------------------------------------------------------------
 *---------------------------------------------------------------
-* HISTORY. Per shell, in the dead copy (sh.s, ED_HRING): a
+* HISTORY. Per shell, in the low window's top $0600-$07FF
+* (sh.s, ED_HRING; on only while argv ends below it, ED_HOFF): a
 * stash for the line in progress (arena), then a ring of
 * entries [len][text],
 * NEWEST FIRST from the ring's base (a walk hops by each
@@ -21,9 +22,9 @@
 *---------------------------------------------------------------
 
 *-- PTR1 := entry A (0 = newest): hop A entries from the top.
+*-- (ED_HRING is $0600, pinned by check-modules: low byte 0.)
 ED_HFIND    tax
-            lda   #<ED_HRING
-            sta   PTR1
+            stz   PTR1
             lda   #>ED_HRING
             sta   PTR1+1
 :lp         dex
@@ -107,10 +108,12 @@ ED_HNXT     lda   ED_HCUR
 *-- Return: record the line. Newest first, so a new entry slides
 *-- the rest up; the oldest entries are dropped until it fits
 *-- (eight entries, ED_RINGSZ bytes).
-ED_HADD     stz   ED_HCUR
+ED_HADD     lda   ED_HOFF            ;argv overlaps the ring
+            bne   :hoff
+            stz   ED_HCUR
             lda   ED_LEN
             bne   :go
-            rts
+:hoff       rts
 :go         inc   a
             sta   ED_T3              ;this entry's size
 :chk        lda   ED_HN
@@ -142,12 +145,13 @@ ED_HADD     stz   ED_HCUR
 :fit        lda   ED_HUSED           ;slide ED_HUSED bytes up
             ora   ED_HUSED+1
             beq   :put
-            clc
-            lda   #<ED_HRING
-            adc   ED_HUSED
+*-- PTR1 := ED_HRING + HUSED. The ring is $0600 and HUSED <= 510
+*-- here (high byte 0 or 1), so an OR is the add; it pays for
+*-- the ED_HOFF test (segment 2 is at its wall).
+            lda   ED_HUSED
             sta   PTR1
-            lda   #>ED_HRING
-            adc   ED_HUSED+1
+            lda   ED_HUSED+1
+            ora   #>ED_HRING
             sta   PTR1+1
             clc
             lda   PTR1

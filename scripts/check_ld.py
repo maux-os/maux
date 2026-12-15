@@ -237,6 +237,39 @@ def main():
                     '/mnt/MAUX/LDOUT4 does not exist -- the -L / fixpoint '
                     'link wrote nothing. If the rescan never runs, QBSYM '
                     'stays undefined and the link fails here.')
+            # LDS0-LDS4 -- `-s adr` segment runs (KSPACE3: ld keeps
+            # THREE cursors). RTMAIN jsr QA; QA jsr QB; QB is nops.
+            # Each run's base shows in the two jsr operands.
+            seg_want = {
+                'LDS0': '20042060' '20082060' 'eaeaea60',   # flat
+                'LDS1': '20043060' '20083060' 'eaeaea60',   # 1 run
+                'LDS2': '20004060' '20044060' 'eaeaea60',   # 2 runs
+                'LDS3': '20004060' '20005060' 'eaeaea60',   # 3 runs
+                'LDS4': None,                               # 4th: refused
+            }
+            for sname, hexwant in seg_want.items():
+                try:
+                    got = bytes(vol.read_file(f'/mnt/{VOL}/{sname}'))
+                except FileNotFoundError:
+                    got = None
+                if hexwant is None:
+                    if got is not None:
+                        failures.append(
+                            f'{sname} EXISTS -- a FOURTH nonzero -s must '
+                            f'be refused (no cursor of its own)')
+                    else:
+                        print(f'[check-ld] {sname}: absent, as it must '
+                              f'be -- a fourth -s run is refused')
+                elif got is None:
+                    failures.append(f'{sname} was not written')
+                elif got.hex() != hexwant:
+                    failures.append(
+                        f'{sname} is {got.hex()}, expected {hexwant} '
+                        f'(RTMAIN jsr QA, QA jsr QB, runs per its -s '
+                        f'line)')
+                else:
+                    print(f'[check-ld] {sname}: {len(got)}B, segment-run '
+                          f'bases exactly as the -s line says')
             # SYSOUT -- a ProDOS SYSTEM file. Same bytes as the stock
             # reference, but type $FF and aux $2000: what ProDOS's own
             # system loader requires, which is the whole point of -t.

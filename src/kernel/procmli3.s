@@ -54,6 +54,8 @@ PRC_WRITE
             beq   :isfile
             cmp   #OFT_BLK
             beq   :isblk
+            cmp   #OFT_FIFO
+            beq   :isfifo
             lda   #ERR_INVAL
             jsr   PRC_FAIL_A
             rts
@@ -61,20 +63,28 @@ PRC_WRITE
             rts
 :isfile     jsr   LZ_DIRTY         ;first write: drop the tag
             jmp   PRC_FILE_WR
+:isfifo     lda   #OFT_PIPE_W      ;FIFO-1: 1st WRITE binds
+            jsr   FIFO_BIND
+            bcc   :ispipe
+            rts
 :ispipe     lda   OFT_PIPE,x
             sta   P_PIPE
-            ldx   P_PIPE
-            lda   PIPE_RREFS,x
-            bne   :readers
-            lda   #ERR_PIPE
-            jsr   PRC_FAIL_A
-            rts
-:readers    lda   PRC_PARM+MLI_REQLO
+            lda   PRC_PARM+MLI_REQLO
             ora   PRC_PARM+MLI_REQHI
-            bne   :want
-            stz   PRC_PARM+MLI_TRANSLO
+            bne   :wait            ;a zero request returns 0 at
+            stz   PRC_PARM+MLI_TRANSLO   ;once, before any wait
             stz   PRC_PARM+MLI_TRANSHI
             jsr   PCPO_MLIPARM
+            rts
+:wait       lda   #PIPE_WR_CHAN    ;a named end waits
+            jsr   PRC_NMWAIT
+            bcc   :nowait
+            rts
+:nowait     ldx   P_PIPE
+            lda   PIPE_RREFS,x
+            bne   :want
+            lda   #ERR_PIPE
+            jsr   PRC_FAIL_A
             rts
 :want       ldx   P_PIPE
             lda   PIPE_BYTES,x
@@ -97,8 +107,20 @@ PRC_WRITE
             sec
             sbc   PIPE_BYTES,x
             cmp   P_COUNT
-            bcc   :wavail           ;room<requested: use room
-            lda   P_COUNT
+            bcs   :wfit
+*-- PIPE_BUF (docs/FIFO-1.md 3.6; the short write is
+*-- learning:01M3PMNZ8R65Y07S1SN16B0R34): a request of 255 or
+*-- less that does not fit WAITS for room and never commits a
+*-- prefix, so records from several writers cannot interleave
+*-- mid-record. Larger requests keep the short write.
+            ldy   PRC_PARM+MLI_REQHI
+            bne   :wavail           ;256+: use room (A = room)
+            lda   P_PIPE
+            clc
+            adc   #PIPE_WR_CHAN
+            jsr   PRC_BLCK_RTRY
+            rts
+:wfit       lda   P_COUNT
 :wavail     sta   P_TMP              ;P_TMP = N
 
 * -- RUN1 = MIN(N, 256-WRP), RUN2 = N-RUN1, against the WRITE

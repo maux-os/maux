@@ -404,6 +404,17 @@ KNOWN_DEFECTS = {
         "group's fd 0 is the body pipe the child sh reads its script "
         "from, so there is no fd 0 to redirect."),
 
+    ('sh', 'a pipeline of four stages is refused'): (
+        "`CAT F | CAT | CAT | WC -c` answers `sh: syntax error` and runs "
+        "nothing -- LOUD, never a wrong answer; measured on the base "
+        "(497b85b5) and on the PIPE-HARDEN tip (check-pipeharden E12, "
+        "docs/PIPE-HARDEN-NOTES.md). Three stages and the two-stage "
+        "forms are covered by pipe-ring-3 and pipe-sort-uniq-wc. Pinned "
+        "rather than excluded because POSIX and V7 allow any number of "
+        "stages. The trigger to close it is the sh capacity work "
+        "(docs/SH-CAPACITY.md); the pin turns DEFECT-FIXED the day a "
+        "four-stage line runs."),
+
     ('sh', 'nested $( ) is refused'): (
         "One level of command substitution works (this section's "
         "subst-1/2/4 pass); `$(ECHO $(ECHO DEEP))` is refused and writes "

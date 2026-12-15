@@ -1,0 +1,42 @@
+{
+ "schema": 1,
+ "ratchet": 215,
+ "elsewhere": [
+  "check-all",
+  "check-nas-native",
+  "check-release-image"
+ ],
+ "gates": [
+  {
+   "gate": "check-awknum",
+   "script": "scripts/check_awknum.py",
+   "reason": "about 50 minutes on one slot (never timed per part): it fuzzes awk's SANE number layer against host IEEE binary64 and proves 28 broken builds red; it does not fit a sweep that runs in minutes. `make check-awknum-static` (the host-only part) stays in the sweep.",
+   "owned": [
+    "src/awk/",
+    "scripts/sane_stage.py",
+    "scripts/awknum*",
+    "scripts/check_awknum.py",
+    "src/test/awk/awknumt.pla",
+    "scripts/build_awk_image.py",
+    "scripts/build_awknum_image.py",
+    "scripts/long_gates.json"
+   ],
+   "shared": [
+    "src/plasma/",
+    "scripts/plascut.py",
+    "scripts/mcp_drive.py",
+    "scripts/vpath.py",
+    "scripts/gate_race.py"
+   ],
+   "evidence": "scripts/long_gate_evidence/check-awknum.json"
+  },
+  {
+   "gate": "check-awk-teeth",
+   "script": "scripts/teeth_awk.py",
+   "reason": "it edits src/awk in place and rebuilds build/awk.*, so it cannot run beside other gates or be given a freshness record; it is declared so that no sweep list may carry it.",
+   "owned": [],
+   "shared": [],
+   "evidence": null
+  }
+ ]
+}

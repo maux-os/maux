@@ -157,12 +157,7 @@ PATCH_PAR_FRM
 
 STAMP_MAIN  lda   LCBANK2_RAM
             lda   LCBANK2_RAM
-            ldy   #0
-:cp         lda   FFP_SYSC_ENT,y
-            sta   $FF00,y
-            iny
-            bne   :cp
-            rts
+            jmp   FFP_FILL                 ;ffstamp.s (KSPACE3)
 
 NOIRQ       rts
 

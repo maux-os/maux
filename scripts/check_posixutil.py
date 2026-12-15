@@ -36,7 +36,7 @@ value under test has no host analogue at all (ProDOS pathnames for
 `pwd`; a 16-bit-only `expr` engine's overflow/div-by-zero choice vs. a
 64-bit host's), or (c) the row is a documented maux GAP -- a construct
 POSIX requires and maux's own source says outright it does not
-implement (grep -E/-F/-f/multi -e, mkdir -m, expr's `:` and `()`, cat's
+implement (mkdir -m, expr's `:` and `()`, cat's
 -u and its '-' stdin operand, head's -c). Every such row is listed in
 KNOWN_GAPS below with the maux-side finding, and the scoring below
 requires it to STAY red: a gap that starts passing on its own must be
@@ -986,13 +986,13 @@ CASES = [
     C('grep', 'unopenable file: exit>1',
       '>1 An error occurred.',
       [Q('an'), '@NOSUCH@'], files={'NOSUCH': None}),
-    C('grep', '-E extended regular expressions is unimplemented',
+    # SHIPPED (EGREP B1): -E hands the command line to /bin/egrep, the
+    # native ERE matcher (docs/EGREP-B1-DESIGN.md sec 9). This row was
+    # a known_gap until then; it is the same row, now an ordinary
+    # oracle row (a passing row is never deleted).
+    C('grep', '-E matches an extended regular expression',
       '-E Match using extended regular expressions.',
-      ['-E', Q('ba+na'), '@F@'], files={'F': ['banana']},
-      known_gap="grep.s's GETOPT table (GREPOPTS/the option switch "
-                "in START) has no 'E' case at all -- 'E' falls "
-                "through to :usage, exit 2. BSD grep -E treats '+' "
-                "as one-or-more and matches, exit 0."),
+      ['-E', Q('ba+na'), '@F@'], files={'F': ['banana']}),
     # SHIPPED 2026-09-21. -F is an ESCAPE, not a second matcher:
     # FESCAPE (src/bin/grep.s) quotes . * [ \\ ^ $ in PATBUF and the
     # one BRE engine does the matching unchanged, which is the same

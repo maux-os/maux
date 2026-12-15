@@ -13,7 +13,9 @@
 *---------------------------------------------------------------
 
 PTRP        equ   $E6
-NBLOCKS     equ   61       ;60->61 2026-11-01: the SGR 1
+NBLOCKS     equ   62       ;61->62 2026-11-05 (FIFO-1 step 1:
+                           ;+605 B kernel, 233 B over $8200);
+                           ;60->61 2026-11-01: the SGR 1
                            ;gate, +12 B kernel, 10 B over
                            ;$8000 (2 B of headroom was all
                            ;this harness had left).
@@ -187,6 +189,7 @@ K_IRQ_HOOK  ds    2
             put   ../kernel/entry.s
             put   ../kernel/entry2.s
             put   ../kernel/ffpage.s
+            put   ../kernel/ffstamp.s
             put   ../kernel/sched.s
             put   ../kernel/sched2.s
             put   ../kernel/bankcopy.s
@@ -198,6 +201,7 @@ K_IRQ_HOOK  ds    2
             put   ../kernel/procfile3.s
             put   ../kernel/procfile5.s
             put   ../kernel/procdevs.s
+            put   ../kernel/kbstores.s
             put   ../kernel/vroot.s
             put   ../kernel/ultraterm.s
             put   ../kernel/ultraterm2.s

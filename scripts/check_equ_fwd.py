@@ -196,7 +196,15 @@ UNIT_IMM_ALLOWANCE = 0
 # review, 2026-08-28.) The roster is derived from the Makefile's own
 # merlin32 recipes, so it moves when real units are added or removed --
 # which is a deliberate act that should update this line too.
-UNIT_ROSTER_EXPECTED = 161       # 159 + 2 (fdatest, fdatestp: DUPFD-1
+UNIT_ROSTER_EXPECTED = 169       # 164 + 5 (egrep, egcomp, egvec,
+                                 # hostub, egstk: EGREP B1; the egrep*.s
+                                 # files are put modules);
+                                 # 163 + 1 (proshimlc: the LC probe
+                                 # tenant, src/test/proshimlc.s);
+                                 # 162 + 1 (awkre: awk's copy of the liba
+                                 # regex engine, a merlin32 unit, AWK-LAND);
+                                 # 161 + 1 (mkfifo: FIFO-1 step 3);
+                                 # 159 + 2 (fdatest, fdatestp: DUPFD-1
                                  # phase K, docs/DUPFD-1-NOTES.md);
                                  # 158 + 1 (byetenantr: KFIX2 item 4's
                                  # tenant that rewrites a program,

@@ -53,7 +53,8 @@ ROWS = [
      'grep, sed, ed, ex and vi.',
      'the AT&amp;T (Fowler) and Spencer regular-expression test files',
      pt('fowler'),
-     'Extended regular expressions are not provided. A malformed pattern '
+     'Extended regular expressions are not provided outside <code>awk</code>, '
+     'which has its own engine. A malformed pattern '
      'quietly matches nothing instead of being reported as an error '
      '({{fact:cf_fowler_unscored}} test rows expect an error and are not '
      'counted).',

@@ -930,7 +930,9 @@ SIMG_INH_END
 * -- lets the next PUT overwrite -- see the commons,
 * -- learning:01M0EDXWRX43PTQNR2WC0JT07F. Keep merlin32
 * -- assembling FIRST so the loud failure always wins.
-            ds    $8A00-*   ;65 (2026-10-22, OPEN-RW-2 +DUPFD-1:
+            ds    $8C00-*   ;66 (2026-11-05, FIFO-1: +605 B,
+                                  ;466 over $8A00); 65
+                          ;(2026-10-22, OPEN-RW-2 +DUPFD-1:
                                   ;12 B over $8800); 64
                                   ;(2026-09-25: found already
                                   ;684 B over before this

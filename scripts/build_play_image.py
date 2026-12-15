@@ -44,12 +44,14 @@ KSEG_BIN = os.path.join(ROOT, 'build', 'MAUXPLAY_KSEG')
 # -- the play-only low segment (docs/LOOP-S1.md), main $1300, staged
 # -- beside KSEG and loaded by the same KSEG_LOAD at boot.
 LSEG_BIN = os.path.join(ROOT, 'build', 'MAUXPLAY_LSEG')
+BSEG_BIN = os.path.join(ROOT, 'build', 'MAUXPLAY_BSEG')
 # -- the `bye PATH.SYSTEM` launch's own worked example and gate
 # -- fixture (docs/BYE.md, src/test/byetenant.s) -- a real
 # -- ProDOS 8 .SYSTEM, staged at a fixed path so `bye
 # -- /mnt/MAUX/BYETENANT.SYSTEM` can name it.
 BYETENANT_BIN = os.path.join(ROOT, 'build', 'byetenant.bin')
 BYETENANTD_BIN = os.path.join(ROOT, 'build', 'byetenantd.bin')
+SANE_BIN = os.path.join(ROOT, 'build', 'SANE.bin')   # scripts/sane_stage.py
 OUT_IMG = os.path.join(ROOT, 'build', 'play.po')
 
 # -- UTIL_BINS is DERIVED from the Makefile's own UTILS variable, not
@@ -1171,6 +1173,8 @@ def build(staged):
         kseg = f.read()
     with open(LSEG_BIN, 'rb') as f:
         lseg = f.read()
+    with open(BSEG_BIN, 'rb') as f:
+        bseg = f.read()
     with open(BYETENANT_BIN, 'rb') as f:
         byetenant = f.read()
     with open(BYETENANTD_BIN, 'rb') as f:
@@ -1223,6 +1227,13 @@ def build(staged):
                  aux_type=0xD400, overwrite=True)
     prodos.write(f'{root}/LSEG', lseg, file_type=0x06,
                  aux_type=0x1300, overwrite=True)
+    # -- BSEG (docs/KSPACE3.md): the play harness's boot-once code,
+    # -- loaded by ENTRY into the idle io_buffer pool at $A400 and
+    # -- discarded at SCH_START. Staged DENSE like KSEG/LSEG (a
+    # -- sparse host-staged file rewritten by the guest native build
+    # -- killed ProDOS once, learning:01M2QVZG4RVTNB8RJZHF33DBJP).
+    prodos.write(f'{root}/BSEG', bseg, file_type=0x06,
+                 aux_type=0xA400, overwrite=True)
     # -- the `bye PATH.SYSTEM` launch's own worked example and
     # -- gate fixture (docs/BYE.md "Slice 2 launch",
     # -- src/test/byetenant.s): a real ProDOS 8 .SYSTEM, staged
@@ -1263,6 +1274,14 @@ def build(staged):
     # -- (USR, ETC, TMP) must exist on the volume.
     for d in ('BIN', 'USR', 'ETC', 'TMP'):
         prodos.mkdir(f'{root}/{d}')
+    # -- /usr/lib/SANE: Apple's FP6502 relocated for $E000, the number
+    # -- engine awk loads into its process language card (docs/AWK-NOTES.md
+    # -- sec 11). Third-party Apple code, recorded in docs/DEPENDENCIES.md.
+    with open(SANE_BIN, 'rb') as f:
+        sane = f.read()
+    prodos.mkdir(f'{root}/USR/LIB')
+    prodos.write(f'{root}/USR/LIB/SANE', sane, file_type=0x06,
+                 aux_type=0xE000, overwrite=True)
     # -- /etc/issue: the boot splash. pid 1 prints it before the
     # -- first prompt (INIT_ISSUE, src/test/playtestb.s). Source is
     # -- src/etc/issue (ASCII, LF); staged as maux text -- high-bit,

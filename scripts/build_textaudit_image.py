@@ -81,6 +81,9 @@ def lines(*rows):
 # -- checked for correctness (that is every other gate's job) -- it
 # -- exists so each program walks its real code path.
 GREPIN = lines('alpha one', 'beta two', 'alpha three', 'gamma four')
+# EGIN: a line of 40 a's then c (the nested star `(a*)*b` is exponential
+# for a backtracker, so egrep must fall to its memoised redo) and one hit.
+EGIN = lines('a' * 40 + 'c', 'aaab', 'the quick brown fox')
 SORTIN = lines('delta', 'bravo', 'alpha', 'bravo', 'echo')
 UNIQIN = lines('aaa', 'aaa', 'bbb', 'ccc', 'ccc', 'ccc')
 TRIN = lines('mixed Case Text', 'second line here')
@@ -302,6 +305,9 @@ STEPS = {
              'mkdir writes no output to compare; the directory it '
              'creates cannot be created twice under the same name, and '
              'two different names are not the same command'),
+        ONCE('mkfifo', 'MKFIFO /mnt/MAUX/O/FQ',
+             'mkfifo writes no output to compare; the node it '
+             'creates cannot be created twice under the same name'),
         PREP('CP /mnt/MAUX/SEED /mnt/MAUX/O/RMTGT'),
         ONCE('rm', 'RM /mnt/MAUX/O/RMTGT',
              'rm writes no output to compare, and deleting the same '
@@ -401,6 +407,15 @@ STEPS = {
         # dd -- 16 bytes of SEED to stdout (of= would write the file, but
         # the pair compares stdout; a plain block copy is deterministic).
         PAIR('dd', 'DD if=/mnt/MAUX/SEED bs=16 count=1 > {out}', 'DDT'),
+        # egrep (EGREP B1, 2026-11-09): parked in check_purity's
+        # TEXT_UNAUDITED on arrival; these two pairs measure it. EGR is
+        # an ordinary alternation/repeat/class pattern with -n. EGM
+        # nests a nullable star over lines long enough to trip the 2000
+        # step budget, so the memoised REDO path (and the compiler's
+        # post-pass) run in the second, warm invocation too.
+        PAIR('egrep', "EGREP -n '(alpha|gamma) (one|four)|^b[a-z]+ t' "
+             "/mnt/MAUX/GREPIN > {out}", 'EGR'),
+        PAIR('egrep', "EGREP -c '(a*)*b' /mnt/MAUX/EGIN > {out}", 'EGM'),
         # bpatch writes NOTHING to stdout -- it edits a file in place --
         # so it is a PAIRX comparing the two PATCHED files: BPT1 and BPT2
         # are byte-identical originals, each patched once by BPSPEC
@@ -907,13 +922,14 @@ def unpaired(group):
 # the process that spawns all the others, so its own text is audited
 # three times over three different workloads.
 GROUP_BINS = {
-    'a': ['echo', 'cat', 'ls', 'cp', 'rm', 'mkdir', 'mv', 'pwd', 'ps',
+    'a': ['echo', 'cat', 'ls', 'cp', 'rm', 'mkdir', 'mkfifo', 'mv',
+          'pwd', 'ps',
           'grep', 'wc', 'ed', 'chvt'],
     'b': ['file', 'date', 'df', 'chmod', 'chtyp', 'nulib2', 'cmp', 'sort',
           'uniq', 'tr', 'od',
           'tail', 'head', 'cut', 'sum', 'sleep', 'time', 'xargs', 'echo',
           'printf', 'basename', 'dirname', 'env',
-          'dd', 'bpatch'],
+          'dd', 'bpatch', 'egrep'],
     'd': ['nm', 'find', 'diff', 'expr', 'du', 'tee', 'comm', 'sed', 'ex',
           'vidmode', 'more', 'kill', 'touch', 'uuencode', 'uudecode'],
     'c': ['as', 'ld', 'make', 'cp', 'rmdir', 'tty', 'uname',
@@ -944,6 +960,7 @@ def group_files(group):
     elif group == 'b':
         common['SEED'] = (SEED, 0x04)
         common['GREPIN'] = (GREPIN, 0x04)
+        common['EGIN'] = (EGIN, 0x04)
         common['SORTIN'] = (SORTIN, 0x04)
         # $E0/$8002 is the ProDOS stamp for a ShrinkIt archive.
         common['NUFXIN'] = (NUFXIN, 0xE0)

@@ -37,17 +37,19 @@ MLIENT      jmp   PS_ENTRY               ;$BF00: the contract
 * -- RAM read + write enable (the core self-modifies), go.
 PS_ENTRY    stx   PS_SAVEX
             sty   PS_SAVEY
+            lda   $FF                    ;tenant's $FF: the
+            sta   PS_SAVEFF              ;kernel zeroes it
             lda   RDLCRAM
             sta   PS_LCRAM
             lda   RDLCBNK2
             sta   PS_LCBNK
-            bpl   :grp1                 ;bit7 clear -> bank1
-            lda   LCBANK2_RAM            ;bank2: $C08B x2
-            lda   LCBANK2_RAM
-            jmp   PS_CORE
-:grp1       lda   LCBANK1_RAM            ;bank1: $C083 x2
-            lda   LCBANK1_RAM
-            jmp   PS_CORE
+            bpl   :grp8                 ;bit7 clear: $C088 grp
+            lda   LCBANK1_RAM            ;bit7 set: $C080 grp,
+            lda   LCBANK1_RAM            ;$C083 x2 (Apple b2)
+            jmp   (PG_COREVEC)
+:grp8       lda   LCBANK2_RAM            ;$C088 grp: $C08B x2
+            lda   LCBANK2_RAM            ;(Apple bank 1)
+            jmp   (PG_COREVEC)
 
             ds    $BF30-*
 PG_DEVNUM   dfb   $70                    ;last device: SmartPort
@@ -75,7 +77,9 @@ PG_DATE     ds    2                      ;stamped by the loader
 PG_TIME     ds    2
 PG_LEVEL    dfb   0
 PG_BUBIT    dfb   0
-            ds    2                      ;$BF96-$BF97 spare
+PG_COREVEC  da    PS_CORE                ;$BF96-$BF97: where
+                                         ;PS_ENTRY goes (a page
+                                         ;cell: a host can hook)
 PG_MACHID   dfb   $B0                    ;TN #11: IIe, 128K, no
                                          ;80-col card, no clock
 PG_SLTBYT   dfb   $80                    ;slot 7 has a ROM
@@ -96,11 +100,11 @@ PG_NLTAB    ds    16                     ;$BFA0: NEWLINE table
 * -- patches only C in the caller's P).
 PS_EXIT     php
             sta   PS_RESULT
-            ldx   #$09                   ;$C089: bank2 group,
-                                         ;ROM read, write-en
+            ldx   #$01                   ;$C081: the $C080 grp
+                                         ;(RDLCBNK2 bit7 SET)
             bit   PS_LCBNK
-            bmi   :bnk                   ;bit7 set -> keep bank2
-            ldx   #$01                   ;$C081: bank1 group
+            bmi   :bnk                   ;bit7 set: $C080 grp
+            ldx   #$09                   ;$C089: the $C088 grp
 :bnk        bit   PS_LCRAM
             bpl   :rom
             inx                          ;+2: the RAM-read twin
@@ -109,15 +113,21 @@ PS_EXIT     php
             lda   LCBANK1_STORE,x
             ldx   PS_SAVEX
             ldy   PS_SAVEY
+            lda   PS_SAVEFF              ;give the tenant
+            sta   $FF                    ;its $FF back
             plp
             lda   PS_RESULT
             rts
-            ds    $BFD6-*
-PG_RPARM    dfb   4,0                    ;$BFD6 READ fd 0
+            ds    $BFE0-*
+PG_RPARM    dfb   4,0                    ;$BFE0 READ fd 0
             da    PS_RBUF
             dfb   1,0,0,0
             ds    $BFF0-*
-            ds    12                     ;ISHACK, unused
+PG_SAVEFF   ds    1                      ;$BFF0 tenant $FF
+                                         ;(PAGE cell: a core
+                                         ;cell would be
+                                         ;overwritten by SEG.EL)
+            ds    11                     ;ISHACK, unused
 PG_IVERSION dfb   0                      ;$BFFC
 PG_KVERSION dfb   $24                    ;$BFFD: "ProDOS 2.4"
             dfb   0                      ;$BFFE

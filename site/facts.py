@@ -59,11 +59,23 @@ def makefile_list(root, var):
     return mf.expand_str(variables, var).split()
 
 
+def toolchain(root):
+    """The separately built commands, from the ONE definition: scripts/
+    check_man.py TOOLCHAIN. This used to be a second literal here, and it
+    went stale (plasm was added to one and not the other)."""
+    sys.path.insert(0, str(root / 'scripts'))
+    try:
+        import check_man
+    finally:
+        sys.path.pop(0)
+    return set(check_man.TOOLCHAIN)
+
+
 def roster(root):
     """The command roster: Makefile UTILS plus the toolchain commands.
     Same definition as scripts/check_man.py
     (learning:01M2WPA3DED7JNEK8H6K868ET3)."""
-    return set(makefile_list(root, 'UTILS')) | {'nas', 'ld'}
+    return set(makefile_list(root, 'UTILS')) | toolchain(root)
 
 
 def man_pages(root):
@@ -151,7 +163,7 @@ def f_revision(root):
 
 
 @fact('utility_count', ['Makefile', 'scripts/check_man.py'],
-      'Makefile UTILS plus the separately built nas and ld (the man roster)')
+      'Makefile UTILS plus the separately built toolchain commands (the man roster, scripts/check_man.py TOOLCHAIN)')
 def f_utils(root):
     return str(len(roster(root)))
 

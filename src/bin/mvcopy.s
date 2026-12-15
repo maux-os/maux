@@ -402,6 +402,10 @@ NOTDIRMSG   asc   "mv: DST is not a directory"
             dfb   $00
 TOOLONG     asc   "mv: pathname too long"
             dfb   $8D,$00
+LOSTDMSG    asc   "mv: old DST left as MVASIDE in its directory"
+            dfb   $8D,$00
+LOSTSMSG    asc   "mv: SRC lost; recreate it with mkfifo"
+            dfb   $8D,$00
 DIRMSG      asc   "mv: SRC is a directory"
             dfb   $00
 SNOTDIRMSG  asc   "mv: SRC is not a directory"

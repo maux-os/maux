@@ -202,7 +202,12 @@ ROMs, ProDOS, PLASMA, and emulator components retain their own licensing and
 distribution conditions. Merlin-8 is the exception: it is public domain (Glen
 Bredon's widow released all of his Apple II software and source on
 2000-08-24), so the Merlin core inside `as` ships on the release disk
-without conditions.
+without conditions. One piece of third-party code on the disk is
+NOT unconditional: `/usr/lib/SANE` is Apple's 6502 SANE floating-point engine
+(Apple copyright; no grant of redistribution was found; shipped on the operator's
+ruling of 2026-10-21). Its origin and hashes are in
+[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) "Third-party code on the disk" and
+in the release `MANIFEST.json`.
 
 Historical manual text retains its own grants and notices; see the
 [manual source register](docs/man/SOURCES.md) or `man licenses` on the disk.

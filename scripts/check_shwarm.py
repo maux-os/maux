@@ -284,14 +284,6 @@ SCRATCH_CELLS = {
     'ALI_NAMES': 128,
     'ALI_VALS': 256,
     'ALI_END': 8,
-    # SH-ROOM2: the editor's history ring, the dead copy just below the
-    # alias table (it was LC data). Read-after-publication again: ED_INIT
-    # clears ED_HN/ED_HUSED, ED_HADD writes an entry before it publishes
-    # it, and every reader asks ED_HN first. A script never touches it
-    # (RL_ED is 0 off the console), so here the poison proves a script
-    # run does not READ it; check-shedit's hist case proves the other
-    # direction (a console shell recalls only what it added itself).
-    'ED_HRING': 512,
     'PARSE_ERR': 1,
     'CURARGC': 1,
     'HD_ACTIVE': 1,
@@ -302,6 +294,26 @@ SCRATCH_CELLS = {
     'CUR_IN_FD': 1,
     'SRC_DEPTH': 1,
     'SH_XTRACE': 1,
+}
+
+# ---------------------------------------------------------------------
+# WINDOW_CELLS -- SH-ARGCOPY. The editor's history ring is NOT an image
+# byte any more (SH-ROOM2 had it in the dead copy, and it was listed
+# in SCRATCH_CELLS above): it is the top of the low window,
+# $0600-$07FF, where the kernel staged the environment's strings.
+# Read-after-publication still: ED_INIT clears ED_HN/ED_HUSED, ED_HADD
+# writes an entry before it publishes it, every reader asks ED_HN
+# first, and ED_HOFF (re-derived at every entry) gates the writer. A
+# script never touches it (RL_ED is 0 off the console), so the $A5 poke
+# between the two runs proves a script run does not READ it. The kernel
+# restages argv/envp at run 2's spawn, so only the part past the new
+# block stays poisoned; scripts/shlowring.py (lr_r3, lr_r3r) is the
+# interactive twin that poisons the whole range and requires run 2 to
+# decide its history afresh. No moved-byte classification applies: the
+# range is below LOAD_BASE, outside the image.
+# ---------------------------------------------------------------------
+WINDOW_CELLS = {
+    'ED_HRING': 512,
 }
 
 # ---------------------------------------------------------------------
@@ -366,6 +378,7 @@ def sh_symbols():
                'SH_SEG_LOW', 'SH_FILE_END', 'SEGSTAMP', 'PFX_RESTORE',
                'PFX_SV']
               + list(SCRATCH_CELLS)
+              + list(WINDOW_CELLS)
               + list(REPL_ZERO_CELLS))
     missing = [w for w in wanted if w not in syms]
     if missing:
@@ -641,6 +654,7 @@ def main():
     # reached the box unproven (TAB-A3-NOTES sec 5).
     span = sh_syms['SH_ARENA_END'] - arena
     scratch = spans(sh_syms, SCRATCH_CELLS)
+    window = spans(sh_syms, WINDOW_CELLS)
     replzero = spans(sh_syms, REPL_ZERO_CELLS)
 
     with open(os.path.join(BUILD, 'sh.bin'), 'rb') as f:
@@ -654,6 +668,12 @@ def main():
     failures.extend(pfxsv_pass(disk, syms, sh_syms, sh_image))
     failures.extend(check_spans(sh_syms, byaddr, SCRATCH_CELLS))
     failures.extend(check_spans(sh_syms, byaddr, REPL_ZERO_CELLS))
+    for lo, hi in window:
+        if not 0x0200 <= lo < hi <= LOAD_BASE_SH:
+            failures.append(
+                f'a WINDOW_CELLS span ${lo:04X}-${hi - 1:04X} is not in '
+                f'the low window below LOAD_BASE ${LOAD_BASE_SH:04X}: '
+                f'it would poison sh\'s image')
     poisoned = []
     run2_spawn = []
     client = boot(disk)
@@ -662,7 +682,7 @@ def main():
             client.call_tool('poke', {
                 'addr': arena, 'bytes': [POISON] * span,
                 'bank': 'aux', 'aux_bank': bank})
-            for lo, hi in scratch:
+            for lo, hi in scratch + window:
                 client.call_tool('poke', {
                     'addr': lo, 'bytes': [POISON] * (hi - lo),
                     'bank': 'aux', 'aux_bank': bank})

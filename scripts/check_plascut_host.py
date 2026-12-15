@@ -5,12 +5,15 @@ Uses the actual compiler-produced fixtures. The emulator gate separately
 executes mutable globals/native code over warm launches and compares NAS
 outputs with merlin32. Run after make build/nas.cut build/cookt.cut.
 """
+import contextlib
+import io
 from pathlib import Path
 import struct
 import tempfile
 import unittest
 
-from plascut import Cooker, CookError, Image, LOAD_BASE, ROOT, cook, dci, r16
+import plascut
+from plascut import Cooker, CookError, Image, LOAD_BASE, ROOT, cook, dci, r16, tail_sum
 
 BUILD = Path(ROOT) / 'build'
 
@@ -143,6 +146,111 @@ class RestoreBoundaryTests(unittest.TestCase):
                      BUILD / 'rt.mod', out, verbose=False,
                      immutable_native=('TYPO',))
             self.assertEqual(out.read_bytes(), b'previous valid image')
+
+
+class TailBlobTests(unittest.TestCase):
+    """--tail-blob (docs/PLASCUT.md 5.1): the good path, and every refusal.
+    Uses the real AWKNUMT driver and glue (make builds them first)."""
+
+    BLOB = BUILD / 'awknumlc.bin'
+
+    def run_cut(self, tail_blobs, immutable=True, blob_bytes=None, module='AWKNUMT'):
+        """plascut.main on AWKNUMT; (rc, stderr, output bytes or None)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'out.cut'
+            args = [module, '-q', '-o', str(out), '--seed', str(BUILD / 'awkseed' / 'build' / 'plasma.bin'), '--rt-addr', '0x1800', '--rt', str(BUILD / 'rt-awk.mod')]
+            if immutable:
+                args += ['--immutable-native', 'AWKNUM']
+            for k, spec in enumerate(tail_blobs):
+                if blob_bytes is not None:
+                    f = Path(tmp) / f'blob{k}.bin'
+                    f.write_bytes(blob_bytes)
+                    spec = spec.replace('@FILE', str(f))
+                else:
+                    spec = spec.replace('@FILE', str(self.BLOB))
+                args += ['--tail-blob', spec]
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = plascut.main(args)
+            return rc, err.getvalue(), (out.read_bytes() if out.exists() else None)
+
+    def refused(self, why, *a, **k):
+        rc, err, out = self.run_cut(*a, **k)
+        self.assertEqual(rc, 1, f'{why}: exit {rc}, stderr {err!r}')
+        self.assertIsNone(out, f'{why}: an output file was written')
+        self.assertIn('plascut:', err)
+        return err
+
+    def test_good_blob_patches_address_length_checksum(self):
+        blob = self.BLOB.read_bytes()
+        rc, err, cut = self.run_cut(['AWKNUM:LCBLOB=@FILE'])
+        self.assertEqual((rc, err), (0, ''))
+        self.assertEqual(cut[-len(blob):], blob)
+        ckend = cut[12] | (cut[13] << 8)
+        # the heap starts PAST the blob; the init releases it down to the blob
+        self.assertEqual(ckend, 0x0800 + len(cut))
+        self.assertEqual(cut.count(struct.pack('<HHH', ckend - len(blob), len(blob), tail_sum(blob))), 1)
+
+    def test_checksum_sees_what_mod_256_could_not(self):
+        # Fletcher mod 256 weights every byte periodically in 256: a +d/-d pair 256 bytes apart,
+        # a page swap, a zero-fill of the right length cancelled.  Mod 255 does not.
+        blob = bytearray(self.BLOB.read_bytes())
+        base = tail_sum(bytes(blob))
+        a = bytearray(blob)
+        a[300] = (a[300] + 1) & 255
+        a[556] = (a[556] - 1) & 255
+        self.assertNotEqual(tail_sum(bytes(a)), base)
+        b = bytearray(blob)
+        b[256:512], b[512:768] = blob[512:768], blob[256:512]
+        if bytes(b) != bytes(blob):
+            self.assertNotEqual(tail_sum(bytes(b)), base)
+        c = bytearray(blob)
+        for k in range(3059, 3066):
+            c[k] = 0
+        self.assertNotEqual(tail_sum(bytes(c)), base)
+
+    def test_not_whole_pages_refused(self):
+        blob = self.BLOB.read_bytes()
+        err = self.refused('one byte short', ['AWKNUM:LCBLOB=@FILE'], blob_bytes=blob[:-1])
+        self.assertIn('whole number of 256-byte pages', err)
+        err = self.refused('empty', ['AWKNUM:LCBLOB=@FILE'], blob_bytes=b'')
+        self.assertIn('whole number of 256-byte pages', err)
+
+    def test_over_long_refused(self):
+        err = self.refused('256 pages', ['AWKNUM:LCBLOB=@FILE'], blob_bytes=bytes(256 * 256))
+        self.assertIn('limit is 255 pages', err)
+
+    def test_option_twice_refused(self):
+        err = self.refused('given twice', ['AWKNUM:LCBLOB=@FILE', 'AWKNUM:LCBLOB=@FILE'])
+        self.assertIn('given 2 times', err)
+
+    def test_missing_symbol_refused(self):
+        err = self.refused('no such symbol', ['AWKNUM:NOSUCH=@FILE'])
+        self.assertIn('has no local export NOSUCH', err)
+
+    def test_not_immutable_native_refused(self):
+        err = self.refused('no --immutable-native', ['AWKNUM:LCBLOB=@FILE'], immutable=False)
+        self.assertIn('--immutable-native', err)
+
+    def test_symbol_outside_immutable_suffix_refused(self):
+        # NUMWARM is an exported def: bytecode, past the immutable suffix
+        err = self.refused('cell in bytecode', ['AWKNUM:NUMWARM=@FILE'])
+        self.assertIn('outside the immutable native suffix', err)
+
+    def test_module_not_linked_refused(self):
+        err = self.refused('unlinked module', ['NOSUCH:LCBLOB=@FILE'])
+        self.assertIn('not linked into this image', err)
+
+    def test_blob_file_unreadable_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'o.cut'
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = plascut.main(['AWKNUMT', '-q', '-o', str(out), '--seed', str(BUILD / 'awkseed' / 'build' / 'plasma.bin'), '--rt-addr', '0x1800', '--rt', str(BUILD / 'rt-awk.mod'),
+                                   '--immutable-native', 'AWKNUM',
+                                   '--tail-blob', 'AWKNUM:LCBLOB=' + str(Path(tmp) / 'nope')])
+            self.assertEqual(rc, 1)
+            self.assertFalse(out.exists())
 
 
 if __name__ == '__main__':

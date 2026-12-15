@@ -300,6 +300,7 @@ TGTCHK      lda   ARGC
 * failure past an OPEN now unwinds through CPCLSRC/CPCLBOTH.
 *---------------------------------------------------------------
 CPONE       stz   PRINTED
+            stz   NODEF
             lda   CPSRC
             jsr   GETARG                 ;-> PTR0 = SRC path
                                          ;(liba string)
@@ -426,7 +427,18 @@ CPONE       stz   PRINTED
             lda   #1
             sta   PRINTED
             jmp   CPCLSRC
-:nodir      lda   GFIPARM_FTYP
+:nodir      jsr   CPSIG             ;FIFO-1: SRC wears the node
+            bcc   :ordinary         ;signature $F1/$F1F0?
+            jsr   CPEOF0
+            bcc   :txt              ;...with data: just a file
+            lda   RFLAG
+            sta   NODEF            ;-r: recreate the node itself
+            bne   :ordinary         ;(its F1/F1F0 are kept)
+:txt        lda   #FTYPE_TXT        ;else: stream it into an
+            sta   GFIPARM_FTYP      ;ORDINARY TXT file, and -p
+            stz   GFIPARM_AUX       ;must not copy $F1/$F1F0
+            stz   GFIPARM_AUX+1     ;onto it
+:ordinary   lda   GFIPARM_FTYP
             sta   CRPARM_TYPE
             lda   GFIPARM_AUX
             sta   CRPARM_AUX
@@ -487,7 +499,19 @@ CPONE       stz   PRINTED
             ;-- guarantees eof=0 on both paths now, so no
             ;-- separate truncate step is needed (defect 3 --
             ;-- see file header).
-:sok2       lda   #<DOPARM
+:sok2       lda   NODEF            ;FIFO-1: a recreated node has
+            beq   :opendst          ;nothing to open or copy
+            jsr   CPSKIP            ;close SRC (never read)
+            lda   PFLAG
+            beq   :nodeok
+            lda   #<SFIPARM
+            ldx   #>SFIPARM
+            jsr   SC_SFI
+            bcc   :nodeok
+            jmp   CPERR
+:nodeok     clc
+            rts
+:opendst    lda   #<DOPARM
             ldx   #>DOPARM
             jsr   SC_OPEN
             bcc   :sok3
@@ -539,6 +563,42 @@ CPONE       stz   PRINTED
 :copyok
             clc
             rts
+
+*-- CPSIG -- FIFO-1: carry SET iff SRC (stat'd into GFIPARM)
+*-- wears the node SIGNATURE: file_type $F1, aux_type $F1F0 (its
+*-- high byte is also $F1). Kept on a copy WITH data it would
+*-- CREATE an empty node for the copy loop to write into (and
+*-- wait on). CPEOF0: carry SET iff SRCFD's GET_EOF is 0; with
+*-- CPSIG, the kernel's whole node rule.
+CPSIG       lda   GFIPARM_FTYP
+            cmp   #FIFO_FTYPE
+            bne   :no
+            cmp   GFIPARM_AUX+1
+            bne   :no
+            lda   GFIPARM_AUX
+            cmp   #<FIFO_ATYPE
+            bne   :no
+            sec
+            rts
+:no         clc
+            rts
+CPEOF0      lda   SRCFD
+            sta   GEPARM_RF
+            lda   #<GEPARM
+            ldx   #>GEPARM
+            jsr   SC_GETEOF
+            bcs   :no
+            lda   GEPARM_EOF
+            ora   GEPARM_EOF+1
+            ora   GEPARM_EOF+2
+            bne   :no
+            sec
+            rts
+:no         clc
+            rts
+GEPARM      dfb   2                  ;GET_EOF: ref_num + 3 bytes
+GEPARM_RF   dfb   0
+GEPARM_EOF  dfb   0,0,0
 
 *-- PREPATTR -- copy the source GFI fields used by CREATE/SFI.
 PREPATTR    lda   GFIPARM_CDATE
@@ -779,6 +839,7 @@ MERRFLG     ds    1
 FIRSTSRC    ds    1
 CPSRC       ds    1
 PRINTED     ds    1
+NODEF       ds    1      ;FIFO-1: set by CPONE before any read
 SSLASHED    ds    1
 SRCISDIRF   ds    1
 

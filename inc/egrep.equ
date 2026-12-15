@@ -1,0 +1,81 @@
+*---------------------------------------------------------------
+* egrep.equ -- the INTERFACE between egrep's modules: opcodes,
+* limits, flags, diagnostic codes. `put`-only, no code.
+* The executable specification is scripts/egrep_ref.py; every
+* number here is that file's number, and
+* scripts/check_egrep_ref.py
+* proves the program bytes against src/test/egcomp.s on the
+* emulator (check-egrep-vectors).
+*
+* PROGRAM FORMAT (one program, relative signed 16-bit offsets
+* measured from the OPCODE's own address, little endian):
+*   MATCH 1 byte        CHAR c 2        CHARI c 2 (c lowercase)
+*   ANY 1               CLASS i 2       FAIL 1
+*   SPLIT off ord 4     SPLITB off ord 4  JMP off 3
+*   BOL EOL WORDB NWORDB WBEG WEND 1 each
+*   MARK k 2            LOOP k off ord 5
+*   RSTAR ord / RPLUS ord: 2 bytes, then the ATOM it repeats
+*     (CHAR CHARI ANY CLASS, 1-2 bytes), executed as one op.
+* MEMO POINTS: SPLIT SPLITB LOOP RSTAR RPLUS; ordinals 0..254.
+*---------------------------------------------------------------
+EGO_MATCH   equ   0
+EGO_CHAR    equ   1
+EGO_CHARI   equ   2
+EGO_ANY     equ   3
+EGO_CLASS   equ   4
+EGO_SPLIT   equ   5
+EGO_SPLITB  equ   6
+EGO_JMP     equ   7
+EGO_BOL     equ   8
+EGO_EOL     equ   9
+EGO_WORDB   equ   10
+EGO_NWORDB  equ   11
+EGO_WBEG    equ   12
+EGO_WEND    equ   13
+EGO_MARK    equ   14
+EGO_LOOP    equ   15
+EGO_RSTAR   equ   16
+EGO_RPLUS   equ   17
+EGO_FAIL    equ   18
+
+ARENA_END   equ   $BF00            ;the window top: the arena
+                                   ;runs from ARENA to here
+PROGMAX     equ   4096             ;bytes of compiled program
+CLASSMAX    equ   16               ;bracket classes (16 bytes
+                                   ;each)
+NESTMAX     equ   12               ;group nesting
+MARKMAX     equ   16               ;nullable-loop slots (nesting
+                                   ;depth)
+ORDMAX      equ   255              ;memo ordinals 0..254
+PATMAXLEN   equ   255              ;one pattern text
+PATAREASZ   equ   2560             ;all pattern texts, NUL
+                                   ;separated (255 words fit)
+LINEMAX     equ   255              ;longest input line
+KSTEPS      equ   2000             ;plain steps before the memo
+                                   ;redo
+RECSIZE     equ   5                ;bytes per backtrack record
+
+* EG_FLAGS bits
+EGF_I       equ   $01              ;-i caseless (compile-time
+                                   ;rule)
+EGF_X       equ   $02              ;-x whole line (BOL ... EOL
+                                   ;wrap)
+
+* record kinds (engine private, listed for the harness)
+EGR_ALT     equ   0
+EGR_UNDO    equ   1
+EGR_RUN     equ   2
+
+* EGE_RUN result in A when carry is SET
+EGE_NOMATCH equ   0                ;line not selected
+EGE_STKOVF  equ   1                ;memo-mode backtrack stack
+                                   ;overflow (an assertion;
+                                   ;named exit 2)
+EGE_STEPOVF equ   2                ;24-bit step counter
+                                   ;exhausted (an assertion;
+                                   ;named exit 2)
+
+* EG_REDO values (what made the engine redo a line in memo mode)
+EGD_NONE    equ   0
+EGD_K       equ   1
+EGD_STACK   equ   2

@@ -14,21 +14,24 @@
 *   CLOSE 00 / OPEN 00 / NEWLINE 00 / READ1 00 06 ALPHA| /
 *   READ2 00 05 BETA| / NEWLINE 00 / READ3 00 06 GAMMA| /
 *   EOF 00 11 / CLOSE 00 / GFI 00 04 / BAD 01 / BADCNT 04 /
-*   DESTROY 00 / GONE 46 / PERSIST 00 / GOT: <line> / BYE
+*   DESTROY 00 / GONE 46 / PERSIST 00 / KEEPFF 5A / KEEPFF2 3C /
+*   VEC E000 / HOOKA 01 00 / HOOKB 01 00 / KEEPFFB 6B /
+*   KEEPFFC 6B / GOT: <line> / BYE
 * then QUIT. READ1/READ2 prove NEWLINE mode (the file holds
 * "ALPHA\rBETA\rGAMMA\r"); READ3 proves it switches off; BAD
 * and BADCNT are the refusal branches; PERSIST leaves
 * /mnt/MAUX/SHIM/T2 on the volume for a byte-level check.
 *
 * CR inside a read buffer prints as "|" so each line stays one
-* screen row. No zero page; PRINT and the buffer dump patch
-* their own absolute,Y operands (this is RAM at $2000).
+* screen row. No zero page bar the KEEPFF rows' $FF; PRINT and
+* the buffer dump patch their own absolute,Y operands (RAM).
 *---------------------------------------------------------------
             lst   off
             xc
             org   $2000
             dsk   ../../build/proshim-toy.bin
             typ   $FF
+            put   ../../inc/mm.hw.equ
 
 TMLI         equ   $BF00
 TMACHID      equ   $BF98
@@ -203,6 +206,93 @@ START       jsr   PRINT
             asc   "PERSIST ",00
             jsr   PRCODE
 
+            lda   #$5A                   ;tenant's own $FF: the
+            sta   $FF                    ;kernel zeroes $FF on
+            jsr   TMLI                   ;syscall; the shim page
+            dfb   $82                    ;must hand it back
+            da    NOPARM
+            lda   $FF
+            sta   KEEP1
+            jsr   PRINT
+            asc   'KEEPFF ',00
+            lda   KEEP1
+            jsr   PRCODE
+            lda   #$3C                   ;same, on an error
+            sta   $FF                    ;return ($46)
+            jsr   TMLI
+            dfb   $C4
+            da    GFPARM
+            lda   $FF
+            sta   KEEP2
+            jsr   PRINT
+            asc   'KEEPFF2 ',00
+            lda   KEEP2
+            jsr   PRCODE
+
+* -- PG_COREVEC ($BF96): initialised to PS_CORE ($E000), and
+* -- PS_ENTRY jumps THROUGH it: hook it, call, unhook.
+            jsr   PRINT
+            asc   'VEC ',00
+            lda   $BF97
+            jsr   PRBYTE
+            lda   $BF96
+            jsr   PRCODE
+* -- HOOKed calls: each runs HKCALL, whose stub ZEROES $FF (the
+* -- kernel's doing, simulated) and then enters the real core.
+* -- HOOKA/HOOKB: one hooked GET_TIME per LC group the tenant is
+* -- in, so BOTH PS_ENTRY arms are exercised: A = the $C083
+* -- group (RDLCBNK2 bit 7 set, the tenant default), B = the
+* -- $C08B group (bit 7 clear).
+            lda   LCBANK1_RAM
+            lda   LCBANK1_RAM
+            jsr   HKCALL
+            lda   LCBANK1_RAM
+            lda   LCBANK1_RAM
+            jsr   PRINT
+            asc   'HOOKA ',00
+            jsr   HKPRINT
+            lda   LCBANK2_RAM
+            lda   LCBANK2_RAM
+            jsr   HKCALL
+            lda   LCBANK1_RAM
+            lda   LCBANK1_RAM
+            jsr   PRINT
+            asc   'HOOKB ',00
+            jsr   HKPRINT
+* -- KEEPFFB/C: adapter-only exits (no kernel call): a bad
+* -- command ($40) and a bad param_count. The restore must live
+* -- in PS_EXIT, not in the kernel-call path.
+            lda   #$6B
+            sta   $FF
+            lda   #$40
+            sta   HKCMD
+            lda   #<NOPARM
+            sta   HKPRM
+            lda   #>NOPARM
+            sta   HKPRM+1
+            jsr   HKCALL
+            lda   $FF
+            sta   KEEP1
+            jsr   PRINT
+            asc   'KEEPFFB ',00
+            lda   KEEP1
+            jsr   PRCODE
+            lda   #$6B
+            sta   $FF
+            lda   CMDNL
+            sta   HKCMD
+            lda   #<NLBAD
+            sta   HKPRM
+            lda   #>NLBAD
+            sta   HKPRM+1
+            jsr   HKCALL
+            lda   $FF
+            sta   KEEP1
+            jsr   PRINT
+            asc   'KEEPFFC ',00
+            lda   KEEP1
+            jsr   PRCODE
+
             jsr   GETLN1
             jsr   PRINT
             asc   "GOT: ",00
@@ -275,6 +365,49 @@ PRLD        lda   $FFFF,y
             lda   PRSAVE
             rts
 PRSAVE      dfb   0
+KEEP1       dfb   0
+KEEP2       dfb   0
+VECSAVE     ds    2
+HOOKCNT     dfb   0
+CMDNL       dfb   $C9                    ;NEWLINE
+HOOKRES     dfb   0
+* HOOK -- a PG_COREVEC target: count, then the real core
+HOOK        inc   HOOKCNT
+            lda   #0                     ;the kernel zeroes $FF
+            sta   $FF
+            jmp   $E000
+* HKCALL -- one MLI call (HKCMD/HKPRM, default GET_TIME) with
+* PG_COREVEC pointed at HOOK; the vector is put back after.
+HKCALL      lda   #0
+            sta   HOOKCNT
+            lda   $BF96
+            sta   VECSAVE
+            lda   $BF97
+            sta   VECSAVE+1
+            lda   #<HOOK
+            sta   $BF96
+            lda   #>HOOK
+            sta   $BF97
+            jsr   TMLI
+HKCMD       dfb   $82
+HKPRM       da    NOPARM
+            sta   HOOKRES
+            lda   VECSAVE
+            sta   $BF96
+            lda   VECSAVE+1
+            sta   $BF97
+            lda   #$82                   ;default = GET_TIME
+            sta   HKCMD
+            lda   #<NOPARM
+            sta   HKPRM
+            lda   #>NOPARM
+            sta   HKPRM+1
+            rts
+* HKPRINT -- "cnt result": hook count, then the call's answer
+HKPRINT     lda   HOOKCNT
+            jsr   PRCODE2
+            lda   HOOKRES
+            jmp   PRCODE
 
 NOPARM      dfb   0
 CRPARM      dfb   7

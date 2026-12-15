@@ -1,0 +1,21 @@
+*---------------------------------------------------------------
+* mm.bseg.equ -- the play-only BOOT-ONCE SEGMENT (BSEG,
+* docs/KSPACE3.md sec 3.1/4.3): the play harness's boot code,
+* loaded ONCE at boot from the boot volume's BSEG file into main
+* RAM at the base of the MLI io_buffer pool, run, and discarded
+* when SCH_START resumes the first process. The pool is idle
+* from
+* PRC_INIT until the first file open after that. Never reloaded
+* (bye does not touch it). Layout pinned by
+* scripts/check_bseg.py.
+*---------------------------------------------------------------
+BSEG_ORG    equ   $A400         ;PMLI_IBF_BASE + 1 buffer (the
+                                ;load's own OPEN holds buffer 0)
+BSEG_MAXPG  equ   20            ;to $B7FF (XFER_BUF $B800)
+
+*-- the boot file name is K_BOOTPFX ("/VOL/KSEG"): the letter
+*-- 3 bytes from its end names the segment. Named, not `#'B'`:
+*-- check-encoding counts a character immediate as debt.
+BSEG_LTR    equ   'B'
+KSEG_LTR    equ   'K'
+BSEG_SIGV   equ   $B5           ;the signature value (last byte)

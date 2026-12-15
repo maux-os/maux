@@ -1,0 +1,69 @@
+//
+// awk0.pla -- awk for maux: imports and data (docs/AWK-NOTES.md sec 14).
+//
+// The main module is built from awk0.pla, a predef for every def (generated), awk1.pla (native
+// asm), awk2.pla awk5.pla ... awk8.pla and awk9.pla, concatenated by scripts/awkcat.py, because
+// PLASMA wants all data before all code.  The lexer and the parser (awk3.pla, awk4.pla) are a
+// separate overlay module, awkp*.pla, loaded from /usr/lib/AWKP into the top of the window for
+// the parse and then dropped.  Every global of the main module lives here.
+//
+include "inc/cmdsys.plh"
+include "inc/fileio.plh"
+include "inc/awknum.plh"
+include "inc/awkc.plh"
+// ---- data ------------------------------------------------------------------
+//
+export byte emptystr[2]
+byte dfltfmt = "%.6g"
+//
+// output streams
+//
+word os_ref[NOUT]
+word os_cnt[NOUT]
+word os_buf[NOUT]
+word os_name[NOUT]
+//
+// allocator, cells
+//
+word fhead, ahi, alim, tfl
+word pmark = -1                 // the unwritten start of the print in progress: an error rolls it back
+word pstream
+word nfshown = -1                 // the value last written to the NF cell (-1: not current)
+word argchg                        // ARGC was assigned: getrec looks at it before the next record
+word xsuf                         // text fatal() adds after its message (see lim255)
+word fsclean, rsclean, rsc       // FS (copied to fsbuf) and RS (rsc: its character) are current
+word iterdep, grave       // for-in nesting depth; the deleted elements kept until the outermost ends
+word nbuf, cdef, odef
+word cgen                // bumped when CONVFMT changes: a cached conversion made before is stale
+byte zerocell[10]
+byte v1[10]
+byte v2[10]
+//
+// the program's tables, shared with the parser overlay
+//
+export word nsrc
+export word pk[4]
+export word pv[4]
+export word vnm, vcl, nvars
+export word rbeg[2]
+export word rend[2]
+export word rmain[2]
+word ovlentry
+//
+// records and fields
+//
+word fcl, fempty, recbuf, fbuf, fq, nfv, donefld, recdirty, fsbuf
+word excode
+//
+// input, driver
+//
+word argc, argi, ifd, ifill, ipos, ibuf, gotfile, fsarg
+word nrlo, nrhi, fnrlo, fnrhi
+byte rds[4]
+byte itb[12]
+//
+// builtins, printf, regex
+//
+word gbuf, gn, fst, xbuf, spa, spn, hbuf
+word rsrc, rpos, rdepth, rcn, rms, rml, rqn, rctx
+word rcp[2]

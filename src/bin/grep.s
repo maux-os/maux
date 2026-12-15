@@ -1,7 +1,7 @@
 *---------------------------------------------------------------
 * grep.s -- print lines matching a pattern.
 *
-* Usage: grep [-cilnqsvx] [-e RE] RE [FILE...]
+* Usage: grep [-cEFilnqsvx] [-e RE] [-f FILE] RE [FILE...]
 *
 * CONTRACT: compile nothing -- RE is interpreted directly by
 * liba/regex.s, the same Thompson-subset BRE engine ed uses for
@@ -65,14 +65,14 @@
 * not letters, so folding after adding them would be a no-op
 * either way.
 *
-* ONE PATTERN, NOT A SET, AND IT SAYS SO. A second -e is a USAGE
-* ERROR (exit 2), not a silent last-one-wins: `grep -e A -e B F`
-* means "lines matching A or B" everywhere else, and a v1 bank
-* has no room for a pattern set, so the only two honest answers
-* are implement it or refuse it. Refusing is the one that cannot
-* return a confidently wrong ANSWER. -f is the same decision and
-* is also not v1. The divergence from /usr/bin/grep is named in
-* scripts/e2e_divergence.py and gated by its own corpus case.
+* A PATTERN SET, CAPPED AT EIGHT. Every -e and every line of an
+* -f FILE adds one pattern (PATMAX, grepbody.s) and a line is
+* selected when ANY of them matches, as POSIX says. A ninth
+* pattern is refused ("grep: too many patterns", exit 2) rather
+* than silently dropped. -F quotes each pattern so the one BRE
+* engine still does the matching. (This paragraph used to say a
+* second -e was a usage error; that stopped being true when the
+* set landed, 2026-09-21, and the comment was not updated.)
 *
 * MULTIPLE FILEs ARE PREFIXED. With more than one FILE operand
 * each selected line prints as FILE:line, and under -n as
@@ -112,6 +112,7 @@
             put   ../../inc/mli.equ
 
             put   grepbody.s
+            put   grephand.s
 
             put   ../liba/regex.s
             put   ../liba/regex2.s
@@ -124,6 +125,9 @@
             put   ../liba/argv.s
             put   ../liba/getopt.s
             put   ../liba/syscalls.s
+            put   ../liba/syscallp.s
+            put   ../liba/spawnwhy.s
+            put   ../liba/env.s
             put   ../liba/libabss.s
             put   ../liba/regexbss.s
 
@@ -215,6 +219,18 @@ PFANY       ds    1              ;-f file had at least one line
 FCNT        ds    1              ;.. metacharacters found
 FSRC        ds    1              ;.. read cursor (backwards)
 FDST        ds    1              ;.. write cursor (backwards)
+HO_E        ds    1              ;hand-off: -E seen
+HO_F        ds    1              ;.. -F seen
+HO_N        ds    1              ;.. 2*argc
+HO_PID      ds    1              ;.. the child
+HO_SIG      ds    1
+HO_HELD     ds    1              ;.. a TERM that could not be
+                                 ;forwarded
+HO_NOFWD    ds    1              ;.. TERM was IGN: forward
+                                 ;nothing
+HO_ST       ds    1              ;.. child's wait byte
+WSTATUS     ds    1
+ARGVLIST    ds    256            ;.. the child's argv pointers
 
 PATBUF      ds    LINEMAX+3      ;+2 over LINEMAX+1: room for
                                  ;-x's '^'...'$' pair (XANCHOR)

@@ -1,0 +1,252 @@
+.\" awk.1 -- maux's awk(1).  An ORIGINAL house page: the language is
+.\" the one Aho, Weinberger and Kernighan described (The AWK Programming
+.\" Language, 1988; the V7 awk(1) page), but this awk is a new program
+.\" written for a 64K process, so its limits, refusals and files are
+.\" maux's own and no historical page text is carried.
+.\" Rendered at build time to build/man/AWK.TXT and staged as
+.\" /usr/man/AWK: `more /usr/man/AWK`.
+.TH AWK 1 "October 22, 2026" maux
+.SH NAME
+awk \- pattern scanning and processing language
+.SH SYNOPSIS
+.B awk
+[
+.B \-F
+.I fs
+] [
+.B \-v
+.I var=value
+] ... [
+.B \-f
+.I progfile
+] ... [
+.I prog
+] [
+.I file
+] ...
+.SH DESCRIPTION
+.I Awk
+scans each input
+.I file
+(standard input if there is none, or for the operand `\-')
+for lines that match any of a set of patterns, and for each
+match performs the associated action.
+The program is the first operand, or the concatenation of the
+.B \-f
+files.
+.PP
+A program is a sequence of
+.I "pattern { action }"
+items.
+The pattern may be
+.B BEGIN
+(its action runs before the first record is read),
+.B END
+(after the last),
+an expression,
+a regular expression
+.I /re/
+(matched against the record),
+or two of these separated by a comma (a range).
+A missing pattern matches every record;
+a missing action prints the record.
+.PP
+Records are lines; fields are separated by the field separator
+.B FS
+(blanks by default; a single character; or, if longer,
+an extended regular expression).
+.B $0
+is the record, $1 ... $NF its fields; assigning to a field,
+or to NF, rebuilds $0 with
+.BR OFS .
+.PP
+Statements:
+.B if
+(\|),
+.B else
+.B while
+.B do
+.B for
+(;;)
+.B for
+(k
+.B in
+a)
+.B break
+.B continue
+.B next
+.B exit
+[ expr ]
+.B delete
+a[k]
+.B delete
+a
+.B print
+[ list ] [ \fB>\fP|\fB>>\fP file ]
+.B printf
+format [ , list ] [ \fB>\fP|\fB>>\fP file ].
+Expressions have the usual operators:
+assignment (= += \-= *= /= %= ^=), ?:, || &&, in, ~ !~,
+< <= == != > >=, concatenation, + \-, * / %, unary + \- !, ^,
+++ \-\- and $.
+Arrays are associative; k
+.B in
+a tests membership and (i,j) subscripts are joined with
+.BR SUBSEP .
+.PP
+.B >
+file truncates the file the first time the program names it and keeps its type
+(a FIFO node stays a node); a file that cannot be written, such as a locked one,
+is refused before anything is written:
+.B "awk: can't redirect to"
+file, status 2.
+.B >>
+appends: every write lands at the end, so any number of programs may append
+to one file at once (see
+.IR sh (1)).
+Input files are opened for reading only and may be shared with one writer.
+.PP
+Built-in functions:
+.B length
+.B substr
+.B index
+.B split
+.B sub
+.B gsub
+.B match
+.B sprintf
+.B tolower
+.B toupper
+.B int
+.B sqrt
+.B fflush.
+Built-in variables:
+NF NR FNR FS OFS ORS RS FILENAME SUBSEP RSTART RLENGTH
+CONVFMT OFMT ARGC ARGV.
+.B printf
+and
+.B sprintf
+understand %d %i %o %x %X %u %c %s %e %E %f %g %G and %%,
+the flags `\-', `+', blank, `#' and `0', a width and a precision,
+each of which may be `*'.
+.SS Options
+.TP
+.BI \-F " fs"
+Set FS.  `\-Ft' means a tab.
+.TP
+.BI \-v " var=value"
+Assign before BEGIN.
+.TP
+.BI \-f " progfile"
+Read the program from
+.IR progfile ;
+repeated, the files are read in order.
+.PP
+An operand of the form
+.I var=value
+is an assignment, performed when the operands reach it.
+.SS Numbers
+Arithmetic is IEEE double precision, done by Apple's SANE
+floating-point package (see
+.IR FILES ).
+A number that is a whole value prints as an integer, any other
+through
+.B OFMT
+or, in a string context,
+.BR CONVFMT .
+A string that looks like a decimal number is a number when read
+from the input; hexadecimal, `inf' and `nan' strings are not.
+.SH LIMITS
+.nf
+program text on the command line     1,280 bytes at the system call,
+                                     about 255 characters through sh (-f has none)
+program files (-f)                   4
+assignments (-v)                     8
+string, record, field                255 characters
+fields in a record                   40
+named variables                      64 in all, 15 of them the special
+                                     variables: 49 of your own, fewer when
+                                     the program text fills the arena first
+files open for output                3 (and /dev/stdout, /dev/stderr)
+regular expression alternatives      8, after distribution
+repetition operators in a pattern    6
+nesting of parentheses, blocks       10 levels at least (see below)
+.fi
+.PP
+Memory for strings, arrays and the parsed program comes from one
+arena of about 12 kilobytes.  An array element costs about 28 bytes
+plus one for each character of its key and of its value if that is a
+string: 174 elements fit with integer keys (a[i]) and 165 with
+four-character string keys (a[i "k"]); fewer with longer keys or
+values.  A program that runs out stops with
+.B "out of memory"
+(status 2).
+A program that would nest more deeply than the stack allows is
+refused with
+.B "program too deeply nested"
+(status 2); the depth is measured in stack space, so it varies by
+construct (a parenthesis, an operator chain and a statement level
+cost differently).
+.SH REFUSED
+These are named in a diagnostic and end the program with status 2;
+none is silently dropped:
+user functions,
+.B getline
+(every form), pipes (`|' in
+.B print
+and
+.BR printf ),
+.BR system ,
+.BR close ,
+.B rand
+and
+.BR srand ,
+.BR exp ,
+.BR log ,
+.BR sin ,
+.BR cos ,
+.BR atan2 ,
+.BR ENVIRON ,
+.BR nextfile ,
+.B RS
+longer than one character or empty,
+a non-integral exponent,
+printf %a,
+a regular expression that quantifies a group of several
+multi-character alternatives, has more than 8 alternatives or more
+than 6 repetition operators, repeats a group that may match the empty
+string a counted number of times (`{n}', `{n,m}' with n above 0; a group
+that ends in a quoted `?', `*', `)' or `}' is refused as well), or puts
+`^' or `$' anywhere but at the start or end of an alternative.
+.SH FILES
+.TP
+.B /usr/lib/SANE
+Apple's FP6502 floating-point engine, loaded into the process's
+language card at start.
+.TP
+.B /usr/lib/AWKP
+the lexer and parser, read into the top of the process for the
+parse and dropped afterwards.
+.TP
+.B /usr/lib/AWKRE
+the regular-expression engine (the same code as grep and sed use),
+read after the parse.
+.TP
+.B /usr/man/AWK
+this page.
+.SH DIAGNOSTICS
+Messages are written to standard error as `awk: ...' and the exit
+status is 2: a syntax error (with the source line), a construct that
+is refused, division by zero, an unopenable file, a missing file in
+/usr/lib, out of memory, a string or record over 255 characters.
+Otherwise the status is that of the last
+.B exit
+expression, or 0.
+.PP
+When the standard output is a pipe and its reader has gone, as in
+.BR "awk ... | head" ,
+awk stops without a message, with status 2.
+.SH BUGS
+Input and output follow the maux text convention: bit 7 is
+ignored on input, set on output, and CR, LF and CRLF all end a line.
+Characters outside ASCII cannot be processed.

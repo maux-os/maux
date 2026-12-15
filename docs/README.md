@@ -34,7 +34,9 @@ system appear to disagree. An old `NEXT` is not an assignment.
   [resource limits](LIMITS.md), [the virtual root](VROOT.md),
   [the language card](LANGUAGE-CARD.md), [kernel label ledger](KLEDGER-TABLE.md),
   [kernel cold segment](KSEG.md)
-  (LC bank 2, `check-kseg`), [/dev block devices](DEV-BLOCK.md)
+  (LC bank 2, `check-kseg`), [durable kernel room](KSPACE3.md) (the
+  `$FFxx` page synthesizer `check-ffstamp`/`check-ffpage`, the play
+  harness's boot-once segment `check-bseg`), [/dev block devices](DEV-BLOCK.md)
   (`check-devblk`), [NuFX archives](NUFX.md) (`.SDK` disk archives,
   `check-nulib2`), the floppy round trip (a real 5.25" disk through all three,
   `check-floppy`), real archives from the wild unpacked onto the machine

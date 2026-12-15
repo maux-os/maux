@@ -6,7 +6,7 @@ be the sort of perfunctory splash any unix would have" -- the system
 says what it is and stops. No greeting, no instruction. The text is
 
 ```
-maux 1.0 (apple2e)
+maux 1.1 (apple2e)
 ```
 
 which is `uname -s`, `uname -r` and `uname -n` in BSD's shape, and the
@@ -64,7 +64,7 @@ not necessity; the gate pins the convention.
   rows stay green (the encoding is convention, see above).
 * splash says `maux 1.1 (apple2e)` (2026-11-01): RED, "the splash
   opens 'maux 1.1 (apple2e)', but the machine calls itself
-  'maux 1.0 (apple2e)' (uname -s/-r/-n)". The same tooth catches the
+  'maux 1.1 (apple2e)' (uname -s/-r/-n)". The same tooth catches the
   other direction -- a `uname` whose RELSTR moves without the splash.
 * The no-file row has no tooth of its own: it passes on any init that
   does not invent text, and no cheap mutation of init makes it print

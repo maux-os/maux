@@ -7,7 +7,8 @@ PRODOS-CASE mask live on it. Written 2026-09-27 as the buildable spec
 (operator: "lets do it all"). Every claim names its source; the items
 marked MEASURE were the measurements the build had to close before
 code depended on them. Current size: 10 B of the segment free after
-`PCASE_MASK` (update at the end); the loop device has its own low
+`PCASE_MASK` (update at the end; SUPERSEDED 2026-11-08: 23 B free,
+KSEG_END = $DFE9, docs/KSPACE3.md sec 1.2); the loop device has its own low
 segment (docs/LOOP.md sec 7).
 
 ## Why
@@ -517,3 +518,14 @@ watching this week). The full explanation for each lives here.
 is 10 B (was 79 B). It reads PRC_PATHBUF and writes the flat cell PC_W
 (procdev.s); P_PTR1/P_PTR2 are its only scratch. See
 docs/PRODOS-CASE-NOTES.md for the flat cost that could not follow it.
+
+## Update 2026-11-08 (KSPACE3): BSEG beside LSEG
+
+The play image carries a third trailing segment, BSEG (docs/KSPACE3.md):
+the play harness's boot-once code (src/test/playbseg.s, 1,620 B,
+7 pages), assembled under `org BSEG_ORG` ($A400) after LSEG, cut off
+by scripts/split_kseg.py's segment table into MAUXPLAY_BSEG and staged
+as /BSEG. Unlike KSEG and LSEG it is NOT resident: ENTRY loads it once
+(KSEG_ONE) into the idle io_buffer pool, jumps into it, and
+SCH_START abandons it. `bye` never reloads it. check-bseg pins the
+layout, the single way in, and the never-reloaded property.

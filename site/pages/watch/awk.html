@@ -1,0 +1,28 @@
+title: awk: a pattern and an action
+description: One-line awk programs on an Apple IIe: fields, patterns, sums, arrays, the seen filter and a pipeline.
+demo: awk
+---
+<div class="band demo">
+<h1>awk: a pattern and an action</h1>
+<p class="crumb"><a href="/watch/">Watch</a> / awk</p>
+
+{{gen:player}}
+</div>
+
+<!-- src: site/demos/awk.py; docs/man/awk.1 -->
+<p class="lead">An <code>awk</code> program is a pattern and an action, run for every line of input. The film types the table that opens Aho, Kernighan and Weinberger's <em>The AWK Programming Language</em> &mdash; six names, a pay rate, the hours worked &mdash; and runs the book's first programs over it. Then it turns the same idioms on the machine's own data: the total size of <code>/bin</code>, a count by file type held in an array, <code>!seen[$1]++</code>, and <code>awk</code> in the middle of a pipeline. The last line uses it as a calculator.</p>
+
+<h2>What it types</h2>
+{{gen:democommands}}
+
+<h2>What the captions say</h2>
+{{gen:democaptions}}
+
+<h2>The gate that proves it</h2>
+<!-- src: site/demos/README; site/demos/awk.py; docs/man/awk.1 -->
+<p>This film is made by <code>site/demos/awk.py</code>. Run as assertions, the
+same file is {{gen:demogate}}, and it runs with the rest of the tests. Nothing <code>awk</code> prints is typed into that file: the pay figures are worked out on the host from the table, and the file counts, sizes and types are read from the directory entries of the disk image the machine booted. Each row is required in content and in order.</p>
+<p>This <code>awk</code> is a subset of the POSIX language. It has no user-defined functions, no <code>getline</code> and no pipes inside a program, and it says so by name when asked; <code>awk(1)</code> in the <a href="/man/">manual</a> lists what is refused.</p>
+
+<h2>Transcript</h2>
+{{gen:demotranscript}}

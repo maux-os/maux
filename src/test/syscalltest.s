@@ -183,4 +183,5 @@ K_IRQ_HOOK       ds   2          ;filled at boot init with
 * -- ffpage.s precondition: KRN_ENTRY/KRN_IRQ_ENTRY are
 * already -- real labels, defined by the entry.s put above. --
             put   ../kernel/ffpage.s
+            put   ../kernel/ffstamp.s
             put   syscalltestb.s

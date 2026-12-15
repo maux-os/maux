@@ -15,8 +15,8 @@
 *
 * Operators, POSIX.1-2024 test.html plus the primaries
 * docs/POSIX-GAPS.md sec 2's `test` row named as the gap:
-*   file:    -f -d -e -s -r -w -x
-*   always-false (no such ProDOS object): -b -c -g -h -L -p -S
+*   file:    -f -d -e -s -r -w -x -p (FIFO-1: a node)
+*   always-false (no such ProDOS object): -b -c -g -h -L -S
 *   -u
 *   string:  -z -n = != (a bare word is its own 1-arg test)
 *   integer: -eq -ne -lt -gt -le -ge
@@ -96,8 +96,8 @@
 *       has no execute bit; this reads back "the loader would
 *       run it", which is what "executable" means on this
 *       machine.
-*   -b -c -g -h -L -p -S -u  ProDOS has no block/char specials,
-*       no setuid/setgid bits, no symbolic links, no FIFOs, no
+*   -b -c -g -h -L -S -u  ProDOS has no block/char specials,
+*       no setuid/setgid bits, no symbolic links, no
 *       sockets -- CONSTANT FALSE for any operand, any path,
 *       always. This is conformant, not a shortcut: POSIX only
 *       requires "true if pathname resolves to a Y"; none of
@@ -370,6 +370,8 @@ PEEKTOK     lda   TE_POS
 *---------------------------------------------------------------
 EVAL_UNARY  cmp   #9
             bcc   :notf9
+            cmp   #14               ;FIFO-1: -p is real now
+            beq   :fileop
             lda   #1                ;no such ProDOS object, ever
             rts
 :notf9      cmp   #3
@@ -424,6 +426,8 @@ EVAL_UNARY  cmp   #9
             beq   :wtest
             cmp   #8
             beq   :xtest
+            cmp   #14
+            beq   :ptest
             ;-- else 0 (-f) or 1 (-d) --
             lda   TE_GFI_STYP
             cmp   #STYP_DIR
@@ -431,10 +435,14 @@ EVAL_UNARY  cmp   #9
             cmp   #$0F               ;volume-dir, ls.s's own
             beq   :isdir             ;oddball -- no house const
             lda   TE_OPCODE
-            cmp   #0                 ;-f on a non-directory
-            beq   :true1
-            lda   #1
+            bne   :fls               ;-d on a non-directory
+            jsr   TE_ISNODE          ;-f: a FIFO node is not a
+            bcc   :true1             ;regular file (FIFO-1)
+:fls        lda   #1
             rts
+:ptest      jsr   TE_ISNODE          ;-p: type + aux (the stat
+            bcs   :true1             ;has no EOF)
+            bra   :false1
 :isdir      lda   TE_OPCODE
             cmp   #1                 ;-d on a directory
             beq   :true1
@@ -465,6 +473,21 @@ EVAL_UNARY  cmp   #9
 :true1      lda   #0
             rts
 :notexist   lda   #1
+            rts
+
+*-- TE_ISNODE -- carry SET iff TE_GFI is FIFO_FTYPE/_ATYPE.
+*-- (The aux HIGH byte equals the file type, $F1: 2 B shorter.)
+TE_ISNODE   lda   TE_GFI_FTYP
+            cmp   #FIFO_FTYPE
+            bne   :no
+            cmp   TE_GFI_AUX+1
+            bne   :no
+            lda   TE_GFI_AUX
+            cmp   #<FIFO_ATYPE
+            bne   :no
+            sec
+            rts
+:no         clc
             rts
 
 *-- TE_XTXT -- -x on a TXT: true (A=0) iff it starts `#!`, read

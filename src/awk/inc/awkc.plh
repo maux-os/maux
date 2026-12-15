@@ -1,0 +1,155 @@
+//
+// awkc.plh -- constants shared by awk (awk0.pla ...) and its parser overlay (awkp0.pla ...).
+// docs/AWK-NOTES.md sec 14.  Declarations only: this file emits nothing.
+//
+// ---- limits ---------------------------------------------------------------
+//
+const MAXV      = 64            // named variables
+const MAXF      = 40            // fields in a record
+const NOUT      = 5             // output streams: stdout, stderr, three files
+const NSYMTAB   = 50            // initial array size (the oracle's)
+const MAXALT    = 8             // regex alternatives after distribution
+const ENGBASE   = $A580         // the regex engine, assembled at src/awk/awkre.s
+const ENGPAGES  = 12
+const OVBASE    = $A580         // the parser overlay (src/awk/awkp*.pla): same region, earlier
+//
+// ---- cells and nodes -----------------------------------------------------------
+//
+const F_NUM     = $01
+const F_STR     = $02
+const F_MAYBE   = $04           // an input string that may be a number (not yet looked at)
+const F_OWN     = $08           // the string is ours to free
+const F_TEMP    = $10           // a pooled temporary
+const F_ARR     = $20           // an array: string pointer = the array object
+const F_CON     = $40           // a constant: never becomes a number by use
+const F_CCH     = $80           // the string is only the CONVFMT conversion of the number (a cache)
+const CELLSZ    = 13
+const NODESZ    = 10
+//
+const N_CON = 1
+const N_VAR = 2
+const N_FLD = 3
+const N_IDX = 4
+const N_ASG = 5
+const N_CND = 6
+const N_AND = 7
+const N_OR = 8
+const N_NOT = 9
+const N_NEG = 10
+const N_POS = 11
+const N_ARI = 12
+const N_MUL = 13
+const N_POW = 14
+const N_CAT = 15
+const N_CMP = 16
+const N_MAT = 17
+const N_RE = 18
+const N_IN = 19
+const N_INC = 20
+const N_BLT = 21
+const N_ARG = 22
+const N_LST = 23
+const N_RNG = 24
+const N_RULE = 25
+const S_EXP = 30
+const S_PRT = 31
+const S_IF = 32
+const S_WHL = 33
+const S_DO = 34
+const S_FOR = 35
+const S_FIN = 36
+const S_BRK = 37
+const S_CNT = 38
+const S_NXT = 39
+const S_EXT = 40
+const S_DEL = 41
+const S_BLK = 42
+const S_NOP = 43
+const S_LST = 44
+const X_NEXT = 1
+const X_EXIT = 2
+const X_BRK = 3
+const X_CNT = 4
+//
+// builtin function ids
+//
+const B_LENGTH = 1
+const B_SUBSTR = 2
+const B_INDEX = 3
+const B_SPLIT = 4
+const B_SUB = 5
+const B_GSUB = 6
+const B_MATCH = 7
+const B_SPRINTF = 8
+const B_TOLOWER = 9
+const B_TOUPPER = 10
+const B_INT = 11
+const B_SQRT = 12
+const B_FFLUSH = 13
+//
+// tokens (single characters stand for themselves)
+//
+const T_EOF = 0
+const T_NL = 1
+const T_NUM = 2
+const T_STR = 3
+const T_NAME = 4
+const T_BLT = 5
+const T_REFUSE = 6
+const T_BEGIN = 10
+const T_END = 11
+const T_IF = 12
+const T_ELSE = 13
+const T_WHILE = 14
+const T_FOR = 15
+const T_DO = 16
+const T_BREAK = 17
+const T_CONT = 18
+const T_NEXT = 19
+const T_EXIT = 20
+const T_DELETE = 21
+const T_IN = 22
+const T_PRINT = 23
+const T_PRINTF = 24
+const T_GETLINE = 25
+const T_FUNCTION = 26
+const T_RETURN = 27
+const T_ADDEQ = 128
+const T_SUBEQ = 129
+const T_MULEQ = 130
+const T_DIVEQ = 131
+const T_MODEQ = 132
+const T_POWEQ = 133
+const T_INC = 134
+const T_DEC = 135
+const T_LE = 136
+const T_GE = 137
+const T_EQ = 138
+const T_NE = 139
+const T_NOMATCH = 140
+const T_AND = 141
+const T_OR = 142
+const T_APPEND = 143
+//
+// special variables: slots of the variable table
+//
+const VS_NF = 0
+const VS_NR = 1
+const VS_FNR = 2
+const VS_FS = 3
+const VS_OFS = 4
+const VS_ORS = 5
+const VS_RS = 6
+const VS_FILENAME = 7
+const VS_SUBSEP = 8
+const VS_RSTART = 9
+const VS_RLENGTH = 10
+const VS_CONVFMT = 11
+const VS_OFMT = 12
+const VS_ARGC = 13
+const VS_ARGV = 14
+const NSPEC = 15
+//
+const STK_REC   = 64            // stack bytes a recursive routine keeps in reserve (stkok)
+const STK_RE    = 128            // and before a regex match: the engine recurses
+const MAXREP     = 6             // repetition operators in one regular expression: the engine keeps ~15 bytes of stack per operator (measured: 15 stars crash at depth 0)

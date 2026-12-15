@@ -30,8 +30,10 @@ cycle per unit, rtl = 1 14M tick per unit, ~14 ticks per CPU cycle).
 import argparse
 import json
 import os
+import select
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gate_race as GR                                       # noqa: E402
@@ -88,13 +90,106 @@ class MCPError(RuntimeError):
     pass
 
 
+class MCPTimeout(MCPError):
+    """The supervisor did not answer within the client's read timeout."""
+
+
+# ---------------------------------------------------------------------------
+# SWEEP-PLAYSPLIT D1: the write-through TRIPWIRE for frozen images.
+#
+# scripts/sweep_par.sh freezes build/play.po, build/full.po and the
+# build/demo-*.po images for the length of a sweep (no rebuild, sha256
+# checked at exit) and exports MAUX_SWEEP_FROZEN=1 plus MAUX_FROZEN_IMAGES
+# (their realpaths, colon-separated). A gate that mounted one of them
+# WRITE-THROUGH would write the shared base image under every other
+# gate. chmod a-w is NOT the tripwire (a2til opens r+b, shutil.copy
+# copies the mode, and verilogapple silently skips persisting to a
+# read-only backing file), so the check lives here, in the one function
+# every swept mount goes through (check-sweep-par holds that route).
+# Known limit: this covers EMULATOR mounts. A host-side a2til WRITE to a
+# frozen image bypasses it; only the exit hash catches that.
+# ---------------------------------------------------------------------------
+def frozen_images():
+    if os.environ.get("MAUX_SWEEP_FROZEN") != "1":
+        return []
+    return [p for p in os.environ.get("MAUX_FROZEN_IMAGES", "").split(":")
+            if p]
+
+
+def names_frozen_image(path, frozen):
+    """True if `path` IS a frozen image: same realpath, or (for an
+    existing path) os.path.samefile -- which catches a hard link, where
+    the realpaths differ."""
+    if not path:
+        return False
+    rp = os.path.realpath(path)
+    for f in frozen:
+        if rp == os.path.realpath(f):
+            return True
+        try:
+            if os.path.exists(path) and os.path.samefile(path, f):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def guard_mount_request(arguments, frozen):
+    """Raise before sending if this mount_disk names a frozen image
+    without copy:true. Returns True when the mount names a frozen image
+    (so the caller checks the response too)."""
+    if not names_frozen_image((arguments or {}).get("path"), frozen):
+        return False
+    if (arguments or {}).get("copy") is not True:
+        raise MCPError(
+            f"frozen image mounted without copy:true: {arguments.get('path')!r}"
+            " -- MAUX_SWEEP_FROZEN=1, so a sweep gate must mount a private "
+            "copy or pass copy:true (SWEEP-PLAYSPLIT D1)")
+    return True
+
+
+def guard_mount_response(arguments, out):
+    """After a SUCCESSFUL mount of a frozen image: a SmartPort mount must
+    echo write_mode 'copy'; a slot-6 sector/WOZ mount is inherently
+    read-only and echoes no write_mode; anything else is refused."""
+    if out.get("ok") is False:
+        return
+    typ = out.get("type")
+    if typ == "smartport":
+        if out.get("write_mode") != "copy":
+            raise MCPError(
+                f"frozen image mounted write_mode={out.get('write_mode')!r}, "
+                f"not 'copy': {arguments.get('path')!r} (SWEEP-PLAYSPLIT D1)")
+    elif typ in ("sector", "woz"):
+        return
+    else:
+        raise MCPError(
+            f"frozen image mount returned unknown type {typ!r}: "
+            f"{arguments.get('path')!r} (SWEEP-PLAYSPLIT D1)")
+
+
 class MCPClient:
     """Minimal newline-delimited JSON-RPC 2.0 client over a child process's
     stdio. Spawns mcp_supervisor directly (no MCP SDK) -- stdlib subprocess
     + json only, per the task's Python-stdlib-only constraint."""
 
-    def __init__(self, cmd, env):
+    #: class-level default: a client built without __init__ (check-sweep-par's
+    #: stand-in does) must not die on `self.strict` in call_tool
+    strict = False
+
+    def __init__(self, cmd, env, read_timeout=None, strict=False):
+        """read_timeout (seconds, or env MCP_READ_TIMEOUT): how long one
+        response may take. None (the default, and every existing gate)
+        blocks forever, as before; a gate that wants a silent supervisor to
+        be a RED with a message instead of an idle hang passes one
+        (check_awknum / awknum_session do). A single `step` of 4 M cycles
+        answers in about a second on the fast backend."""
         refuse_in_build_tier()
+        self.strict = strict
+        if read_timeout is None and os.environ.get("MCP_READ_TIMEOUT"):
+            read_timeout = float(os.environ["MCP_READ_TIMEOUT"])
+        self.read_timeout = read_timeout
+        self._rbuf = b""
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -119,6 +214,31 @@ class MCPClient:
 
     def _recv(self):
         assert self.proc.stdout is not None
+        if self.read_timeout is not None:
+            # select() on the fd and our own buffer: never mixed with the
+            # TextIOWrapper's readline, which would hide data from select
+            fd = self.proc.stdout.fileno()
+            deadline = time.monotonic() + self.read_timeout
+            while b"\n" not in self._rbuf:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise MCPTimeout(
+                        f"mcp_supervisor gave no answer for "
+                        f"{self.read_timeout:g} s (the emulator is idle or "
+                        f"hung; this is the failure a blocking readline "
+                        f"turned into a 16-minute silence)")
+                ready, _, _ = select.select([fd], [], [], min(left, 1.0))
+                if not ready:
+                    continue
+                chunk = os.read(fd, 1 << 20)
+                if not chunk:
+                    rc = self.proc.poll()
+                    raise MCPError(
+                        f"mcp_supervisor closed stdout unexpectedly "
+                        f"(exit code {rc})")
+                self._rbuf += chunk
+            raw, _, self._rbuf = self._rbuf.partition(b"\n")
+            return json.loads(raw.decode("utf-8"))
         line = self.proc.stdout.readline()
         if not line:
             rc = self.proc.poll()
@@ -176,12 +296,23 @@ class MCPClient:
                 f"docs/TOOLCHAIN.md for which branch maux's gates need.")
 
     def call_tool(self, name, arguments=None):
+        frozen_mount = False
+        if name == "mount_disk":
+            frozen = frozen_images()
+            if frozen:
+                frozen_mount = guard_mount_request(arguments or {}, frozen)
         result = self.request(
             "tools/call", {"name": name, "arguments": arguments or {}}
         )
         # Double-encoded: result.content[0].text is itself a JSON document.
         text = result["content"][0]["text"]
         out = json.loads(text)
+        if self.strict and isinstance(out, dict) and out.get("ok") is False:
+            # opt-in (awknum_session): a tool that answers {"ok": false} did not do
+            # what was asked; a gate that scores verdicts must not read on
+            raise MCPError(f"{name} answered ok=false: {str(out)[:200]}")
+        if frozen_mount:
+            guard_mount_response(arguments or {}, out)
         if name == "reset" and os.environ.get("MAUX_DIRTY_FILL"):
             self._dirty_after_reset(arguments or {}, out)
         if name == "step":

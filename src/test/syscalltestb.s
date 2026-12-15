@@ -344,30 +344,11 @@ MOUSE_ISR   lda   #$20                          ;M_SERV command
 * ($E000-$FFFF, shared by bank 1 and bank 2), so no bank-1/2
 * select matters here, only read/write-enable.
 STAMP_BANK1 lda   #1
-            sta   BANKSEL
-            lda   LCBANK2_RAM                    ;write-enable
-                                                 ;(idempotent
-            lda   LCBANK2_RAM                    ;if
-                                                 ;INSTALL_COPY
-                                                 ;already did
-                                                 ;this --
-                                                 ;defensive)
-            sta   ALTZPAUX                        ;LC -> bank
-                                                  ;1's own (A's
-                                                  ;value
-                                                  ;irrelevant to
-                                                  ;the switch
-                                                  ;trigger)
-            ldy   #0
-:cp1        lda   FFP_SYSC_ENT,y           ;Y sweeps 0..255
-                                                ;then wraps
-            sta   $FF00,y                       ;to 0 -- exactly
-                                                ;256 bytes,
-            iny                                  ;the whole
-                                                 ;page, one loop
-            bne   :cp1
-            sta   ALTZPMAIN
-            rts
+            jmp   FFP_FILL_BK              ;ffstamp.s (KSPACE3):
+                                           ;bank select, LC
+                                           ;write-enable, ALTZP
+                                           ;flip, fill, flip
+                                           ;back, rts
 
 *---------------------------------------------------------------
 * EFP_STUB -- position-independent (page-1-relocated,
@@ -516,12 +497,7 @@ LOOPCOUNT   equ   20000
 * page's final shape.
 STAMP_MAIN  lda   LCBANK2_RAM
             lda   LCBANK2_RAM
-            ldy   #0
-:cpm        lda   FFP_SYSC_ENT,y
-            sta   $FF00,y
-            iny
-            bne   :cpm
-            rts
+            jmp   FFP_FILL                 ;ffstamp.s (KSPACE3)
 
 MAIN_ENTRY  ldy   #0                            ;boot banner --
                                                 ;proves items

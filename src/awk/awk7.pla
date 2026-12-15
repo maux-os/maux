@@ -1,0 +1,693 @@
+//
+// awk7.pla -- the builtin functions, split, sub/gsub, printf.
+//
+// the integer result n in a new temp
+def itmp(n)#1
+    word t
+
+    t = tmp()
+    cint(t, n)
+    return t
+end
+def stmp(s)#1
+    word t
+
+    t = tmp()
+    cown(t, s)
+    return t
+end
+//
+// ---- splitting -----------------------------------------------------------------------
+//
+// split the Pascal string t by the separator string fs, calling fn(p, n) for each field.
+// fs: " " = blanks, one character = that character, empty = characters, longer = a regex.
+def splitgen(t, fs, fn)#0
+    word p, e, s, sep
+
+    p = t + 1
+    e = p + ^t
+    sep = ^fs
+    if sep == 1 and ^(fs + 1) == ' '
+        while TRUE
+            while p < e and (^p == ' ' or ^p == 9 or ^p == 10)
+                p++
+            loop
+            if p >= e
+                break
+            fin
+            s = p
+            while p < e and ^p <> ' ' and ^p <> 9 and ^p <> 10
+                p++
+            loop
+            fn(s, p - s)#0
+        loop
+    elsif sep == 1
+        if p < e
+            sep = ^(fs + 1)
+            while TRUE
+                s = p
+                while p < e and ^p <> sep
+                    p++
+                loop
+                fn(s, p - s)#0
+                if p >= e
+                    break
+                fin
+                p++
+            loop
+        fin
+    elsif sep == 0
+        while p < e
+            fn(p, 1)#0
+            p++
+        loop
+    else
+        refsplit(recdyn(fs), t, fn)
+    fin
+end
+def splitelem(p, n)#0
+    word c
+
+    spn++
+    c = aref(spa, itoa(spn))
+    cown(c, smk(p, n))
+    ^c = ^c | F_MAYBE
+end
+//
+// ---- sub, gsub, match --------------------------------------------------------------------
+//
+// the replacement text r appended to the result buffer gbuf at gn, & standing for the matched
+// text (m, ml); the oracle's backslash rules (run.c backsub)
+def subrepl(r, m, ml)#0
+    word i, c
+
+    i = 1
+    while i <= ^r
+        c = ^(r + i)
+        if c == '\\'
+            if ^(r + i + 1) == '\\'
+                if ^(r + i + 2) == '\\' and ^(r + i + 3) == '&'
+                    gput('\\')
+                    gput('&')
+                    i = i + 4
+                elsif ^(r + i + 2) == '&'
+                    gput('\\')
+                    i = i + 2
+                else
+                    gput('\\')
+                    gput('\\')
+                    i = i + 2
+                fin
+            elsif ^(r + i + 1) == '&'
+                gput('&')
+                i = i + 2
+            else
+                gput('\\')
+                i++
+            fin
+        elsif c == '&'
+            gcopy(m, ml)
+            i++
+        else
+            gput(c)
+            i++
+        fin
+    loop
+end
+def gput(c)#0
+    if gn >= 255
+        lim255("result of sub/gsub too long")
+    fin
+    gn++
+    ^(gbuf + gn) = c
+end
+def gcopy(p, n)#0
+    while n
+        gput(^p)
+        p++
+        n--
+    loop
+end
+// sub (all = 0) or gsub (all = 1) on the argument list at l: re, repl [, target]
+def dosub(l, all)#1
+    word re, prog, c, rc, tn, tc, s, r, num, mflag, sq, dn, ms, ml, ob, ogn
+
+    re = l
+    c = *(l + 8)
+    tn = *(c + 8)
+    if ^re == N_RE
+        prog = *(re + 2)
+    else
+        rc = ev(re)
+        prog = recdyn(cstr(rc))
+        relc(rc)
+    fin
+    rc = ev(c)
+    r = sdup(cstr(rc))              // the replacement, safe from the target's evaluation
+    relc(rc)
+    if tn
+        tc = lvcell(tn)
+    else
+        tc = getfld(0)
+    fin
+    s = sdup(cstr(tc))
+    ob = gbuf
+    ogn = gn
+    gbuf = mal(258)
+    num = 0
+    gn = 0
+    sq = 0                          // offset of the unscanned rest of s
+    mflag = 0
+    dn = 0
+    // later searches never match ^: the engine compares the search position with the line
+    // start, as the oracle's second DFA state does
+    if rmatch(prog, s, 0)
+        while not dn
+            ms = rms
+            ml = rml
+            if ml == 0 and ms < ^s
+                // an empty match inside the string (always at sq)
+                if not mflag
+                    num++
+                    subrepl(r, s + 1 + ms, 0)
+                fin
+                gput(^(s + 1 + ms))
+                sq = ms + 1
+                mflag = 0
+            else
+                num++
+                gcopy(s + 1 + sq, ms - sq)
+                subrepl(r, s + 1 + ms, ml)
+                sq = ms + ml
+                if ml == 0 or sq >= ^s
+                    dn = 1
+                fin
+                mflag = 1
+            fin
+            if not all
+                dn = 1
+            fin
+            if not dn
+                if not rmatch(prog, s, sq)
+                    dn = 1
+                fin
+            fin
+        loop
+        if sq < ^s
+            gcopy(s + 1 + sq, ^s - sq)
+        fin
+        cown(tc, smk(gbuf + 1, gn))
+        if tn
+            aftset(tn, tc)
+        else
+            setrec(cstr(tc))
+        fin
+    fin
+    fre(gbuf)
+    gbuf = ob
+    gn = ogn
+    fre(s)
+    fre(r)
+    return itmp(num)
+end
+//
+// ---- printf ----------------------------------------------------------------------------------
+//
+// emit n bytes at p to the current sink: a stream, or the sprintf buffer
+def fput(p, n)#0
+    if fst >= 0
+        oput(fst, p, n)
+    else
+        gcopy(p, n)
+    fin
+end
+def fpad(n)#0
+    byte b
+
+    b = ' '
+    while n > 0
+        fput(@b, 1)
+        n--
+    loop
+end
+// the number n of cell nc through the single conversion in the Pascal string f (CONVFMT or
+// OFMT, a lone %[flags][width][.prec]conv); text at nbuf + 1, returns its length
+def fmtnum(nc, which)#1
+    word f, i, fl, w, pr, cv, n
+
+    f = cstr(vcell(which ?? VS_OFMT :: VS_CONVFMT))
+    // integral values print as integers whatever the format
+    numtrunc(@v2, nc)
+    if numcmp(@v2, nc) == 0
+        return numstr(nbuf + 1, nc)
+    fin
+    i = 1
+    fl = 0
+    w = 0
+    pr = -1
+    if ^f < 2 or ^(f + 1) <> '%'
+        return numstr(nbuf + 1, nc)
+    fin
+    i = 2
+    while i <= ^f and (^(f + i) == '-' or ^(f + i) == '+' or ^(f + i) == ' ' or ^(f + i) == '#' or ^(f + i) == '0')
+        when ^(f + i)
+            is '-'
+                fl = fl | 1
+                break
+            is '+'
+                fl = fl | 2
+                break
+            is ' '
+                fl = fl | 4
+                break
+            is '#'
+                fl = fl | 8
+                break
+            otherwise
+                fl = fl | 16
+        wend
+        i++
+    loop
+    while i <= ^f and isdig(^(f + i))
+        w = w * 10 + ^(f + i) - '0'
+        i++
+    loop
+    if i <= ^f and ^(f + i) == '.'
+        i++
+        pr = 0
+        while i <= ^f and isdig(^(f + i))
+            pr = pr * 10 + ^(f + i) - '0'
+            i++
+        loop
+    fin
+    if i > ^f
+        return numstr(nbuf + 1, nc)
+    fin
+    cv = ^(f + i)
+    // only a floating conversion is a number format; the oracle takes %d, %s and the like as %.6g
+    if cv <> 'e' and cv <> 'E' and cv <> 'f' and cv <> 'F' and cv <> 'g' and cv <> 'G'
+        return numstr(nbuf + 1, nc)
+    fin
+    n = numfmt(nbuf + 1, 120, nc, cv, fl, w, pr)
+    if n < 0
+        return numstr(nbuf + 1, nc)
+    fin
+    return n
+end
+// the printf engine: format string fm (Pascal), arguments are the expression nodes at l
+def fmtgo(fm, l)#0
+    word i, n, c, fl, w, pr, cv, a, s, k, ln, st0, ac, ps
+    byte one
+
+    i = 1
+    n = ^fm
+    while i <= n
+        c = ^(fm + i)
+        if c <> '%'
+            st0 = i
+            while i <= n and ^(fm + i) <> '%'
+                i++
+            loop
+            fput(fm + st0, i - st0)
+            continue
+        fin
+        if ^(fm + i + 1) == '%'
+            one = '%'
+            fput(@one, 1)
+            i = i + 2
+            continue
+        fin
+        // %[flags][width][.prec][hlLq]conv
+        st0 = i
+        i++
+        fl = 0
+        while i <= n and (^(fm + i) == '-' or ^(fm + i) == '+' or ^(fm + i) == ' ' or ^(fm + i) == '#' or ^(fm + i) == '0')
+            when ^(fm + i)
+                is '-'
+                    fl = fl | 1
+                    break
+                is '+'
+                    fl = fl | 2
+                    break
+                is ' '
+                    fl = fl | 4
+                    break
+                is '#'
+                    fl = fl | 8
+                    break
+                otherwise
+                    fl = fl | 16
+            wend
+            i++
+        loop
+        w = 0
+        if i <= n and ^(fm + i) == '*'
+            i++
+            if not l
+                noargs()
+            fin
+            a = ev(l)
+            l = *(l + 8)
+            w = toint(a)
+            relc(a)
+            if w < 0
+                fl = fl | 1
+                w = -w
+            fin
+        else
+            while i <= n and isdig(^(fm + i))
+                if w < 3276
+                    w = w * 10 + ^(fm + i) - '0'
+                else
+                    w = 32767
+                fin
+                i++
+            loop
+        fin
+        pr = -1
+        if i <= n and ^(fm + i) == '.'
+            i++
+            pr = 0
+            if i <= n and ^(fm + i) == '*'
+                i++
+                if not l
+                    noargs()
+                fin
+                a = ev(l)
+                l = *(l + 8)
+                pr = toint(a)
+                relc(a)
+            else
+                while i <= n and isdig(^(fm + i))
+                    if pr < 3276
+                        pr = pr * 10 + ^(fm + i) - '0'
+                    else
+                        pr = 32767
+                    fin
+                    i++
+                loop
+            fin
+        fin
+        while i <= n and (^(fm + i) == 'l' or ^(fm + i) == 'h' or ^(fm + i) == 'L' or ^(fm + i) == 'q')
+            i++
+        loop
+        if i > n
+            // a format that ends inside a conversion: the oracle prints it as it stands
+            fput(fm + st0, n - st0 + 1)
+            break
+        fin
+        cv = ^(fm + i)
+        i++
+        if not l
+            noargs()
+        fin
+        a = ev(l)
+        l = *(l + 8)
+        when cv
+            is 'd'
+            is 'i'
+            is 'o'
+            is 'x'
+            is 'X'
+            is 'u'
+            is 'e'
+            is 'E'
+            is 'f'
+            is 'g'
+            is 'G'
+                if pr > 32767
+                    pr = 32767
+                fin
+                if not xbuf
+                    xbuf = mal(260)
+                fin
+                ln = numfmt(xbuf, 256, nz(tonum(a)), cv, fl, w, pr)
+                if ln < 0
+                    lim255("printf field too wide")
+                fin
+                fput(xbuf, ln)
+                break
+            is 's'
+                s = cstr(a)
+                k = ^s
+                if pr >= 0 and pr < k
+                    k = pr
+                fin
+                if not (fl & 1)
+                    fpad(w - k)
+                fin
+                fput(s + 1, k)
+                if fl & 1
+                    fpad(w - k)
+                fin
+                break
+            is 'c'
+                if isnum(a)
+                    ln = toint(a) & $7F
+                    one = ln
+                    k = 1
+                    s = @one
+                    if ln == 0 and fst < 0      // sprintf: a string cannot hold the NUL; printf writes it
+                        k = 0
+                    fin
+                else
+                    s = cstr(a)
+                    k = (^s > 0) ?? 1 :: 0
+                    s = s + 1
+                fin
+                if not (fl & 1)
+                    fpad(w - 1)
+                fin
+                fput(s, k)
+                if fl & 1
+                    fpad(w - 1)
+                fin
+                break
+            otherwise
+                // a conversion the oracle does not know ("weird printf conversion") is
+                // printed as written; %a %A it knows and this awk does not
+                if cv == 'a' or cv == 'A'
+                    refuse("printf %a")
+                fin
+                fput(fm + st0, i - st0)
+                s = cstr(a)
+                fput(s + 1, ^s)
+        wend
+        relc(a)
+    loop
+end
+// printf: the arguments l (the first is the format) to stream st
+def sprintx(l, st)#0
+    word c
+
+    if not l
+        fatal("printf: no format")
+    fin
+    c = ev(l)
+    fst = st
+    pmark = os_cnt[st]
+    pstream = st
+    fmtgo(cstr(c), *(l + 8))
+    pmark = -1
+    relc(c)
+end
+// sprintf: the string.  Reentrant: a nested sprintf in an argument gets its own buffer.
+def sprintz(l)#1
+    word c, s, ob, ogn, ofst
+
+    ob = gbuf
+    ogn = gn
+    ofst = fst
+    gbuf = mal(258)
+    c = ev(l)
+    fst = -1
+    gn = 0
+    fmtgo(cstr(c), *(l + 8))
+    relc(c)
+    s = smk(gbuf + 1, gn)
+    fre(gbuf)
+    gbuf = ob
+    gn = ogn
+    fst = ofst
+    return s
+end
+//
+// ---- the builtin dispatcher -----------------------------------------------------------------------
+//
+def bltin(n)#1
+    word id, l, a, b, c, s, t, i, k, m, nn, r, arr
+    byte w[10]
+
+    id = ^(n + 1)
+    l = *(n + 2)
+    r = 0
+    when id
+        is B_LENGTH
+            if not l
+                a = getfld(0)
+                r = itmp(^cstr(a))
+                break
+            fin
+            if ^l == N_VAR and ^(vcell(^(l + 1))) & F_ARR
+                r = itmp(*(*(vcell(^(l + 1)) + 1) + 2))
+                break
+            fin
+            a = ev(l)
+            r = itmp(^cstr(a))
+            relc(a)
+            break
+        is B_SUBSTR
+            a = ev(l)
+            s = sdup(cstr(a))
+            relc(a)
+            k = ^s + 1
+            b = ev(*(l + 8))
+            m = toint(b)
+            relc(b)
+            if m <= 0
+                m = 1
+            elsif m > k
+                m = k
+            fin
+            nn = $7FFF
+            if *(*(l + 8) + 8)
+                c = ev(*(*(l + 8) + 8))
+                nn = toint(c)
+                relc(c)
+            fin
+            if nn < 0
+                nn = 0
+            elsif nn > k - m
+                nn = k - m
+            fin
+            r = stmp(smk(s + m, nn))
+            fre(s)
+            break
+        is B_INDEX
+            a = ev(l)
+            s = sdup(cstr(a))
+            relc(a)
+            b = ev(*(l + 8))
+            t = cstr(b)
+            i = 0
+            if ^t == 0
+                i = (^s > 0) ?? 1 :: 0
+            else
+                k = 1
+                while k + ^t - 1 <= ^s and not i
+                    m = 0
+                    while m < ^t and ^(s + k + m) == ^(t + 1 + m)
+                        m++
+                    loop
+                    if m == ^t
+                        i = k
+                    fin
+                    k++
+                loop
+            fin
+            relc(b)
+            fre(s)
+            r = itmp(i)
+            break
+        is B_SPLIT
+            a = ev(l)
+            s = sdup(cstr(a))
+            relc(a)
+            arr = arrof(^(*(l + 8) + 1))
+            aclr(arr)
+            spa = arr
+            spn = 0
+            b = *(*(l + 8) + 8)
+            if b and ^b == N_RE
+                refsplit(*(b + 2), s, @splitelem)
+            else
+                if not b
+                    t = sdup(cstr(vcell(VS_FS)))
+                else
+                    c = ev(b)
+                    t = sdup(cstr(c))
+                    relc(c)
+                fin
+                splitgen(s, t, @splitelem)
+                fre(t)
+            fin
+            fre(s)
+            r = itmp(spn)
+            break
+        is B_SUB
+            r = dosub(l, 0)
+            break
+        is B_GSUB
+            r = dosub(l, 1)
+            break
+        is B_MATCH
+            a = ev(l)
+            s = sdup(cstr(a))
+            relc(a)
+            b = *(l + 8)
+            if ^b == N_RE
+                m = rmatch(*(b + 2), s, 0)
+            else
+                c = ev(b)
+                m = rmatch(recdyn(cstr(c)), s, 0)
+                relc(c)
+            fin
+            fre(s)
+            if m
+                cint(vcell(VS_RSTART), rms + 1)
+                cint(vcell(VS_RLENGTH), rml)
+                r = itmp(rms + 1)
+            else
+                cint(vcell(VS_RSTART), 0)
+                cint(vcell(VS_RLENGTH), -1)
+                r = itmp(0)
+            fin
+            break
+        is B_SPRINTF
+            r = stmp(sprintz(l))
+            break
+        is B_TOLOWER
+        is B_TOUPPER
+            a = ev(l)
+            s = sdup(cstr(a))
+            relc(a)
+            for i = 1 to ^s
+                c = ^(s + i)
+                if id == B_TOLOWER
+                    if c >= 'A' and c <= 'Z'
+                        ^(s + i) = c + 32
+                    fin
+                elsif c >= 'a' and c <= 'z'
+                    ^(s + i) = c - 32
+                fin
+            next
+            r = stmp(s)
+            break
+        is B_INT
+            a = ev(l)
+            r = tmp()
+            ^r = ^r | F_NUM
+            numtrunc(r + 3, tonum(a))
+            relc(a)
+            break
+        is B_SQRT
+            a = ev(l)
+            r = tmp()
+            ^r = ^r | F_NUM
+            if numcmp(tonum(a), @zerocell) < 0
+                eput("awk: sqrt argument out of domain\n")
+                numset(r + 3, 1, 0)
+            else
+                numsqrt(r + 3, tonum(a))
+            fin
+            relc(a)
+            break
+        is B_FFLUSH
+            oflush(0)
+            r = itmp(0)
+            break
+        otherwise
+            ierr()
+    wend
+    return r
+end

@@ -66,7 +66,13 @@ PRINTENTLONG
             ldx   #>CHRSTR
             jsr   PRINTTSTR
             bra   :typedone
-:notchr     ldy   #RD_FTYPE
+:notchr     jsr   LS_RECNODE        ;FIFO-1: `FIF` for a node
+            bcc   :plain
+            lda   #<FIFSTR
+            ldx   #>FIFSTR
+            jsr   PRINTTSTR
+            bra   :typedone
+:plain      ldy   #RD_FTYPE
             lda   (LS_ENT),y
             jsr   PRINTTYPE
 :typedone   lda   #$A0
@@ -122,11 +128,60 @@ PRINTENTNAME
             ldy   #RD_STYPE
             lda   (LS_ENT),y
             cmp   #STYP_DIR
-            bne   :done
+            bne   :nodir
             lda   #$AF
-            ldx   #FD_STDOUT
+            bra   :put
+:nodir      jsr   LS_RECNODE        ;-F: `|` after a node
+            bcc   :done
+            lda   #"|"+$80
+:put        ldx   #FD_STDOUT
             jsr   PUTC
 :done
+            rts
+
+*---------------------------------------------------------------
+* LS_RECNODE -- FIFO-1: carry SET iff the record at LS_ENT is a
+* NODE: file_type $F1, aux_type $F1F0, EOF 0 (all three, as the
+* kernel's detection does). LS_ARGNODE: the same for an operand
+* GFIPARM stat, which has no EOF: type + aux only.
+* CLOBBERS: A, Y.
+*---------------------------------------------------------------
+LS_RECNODE  ldy   #RD_FTYPE
+            lda   (LS_ENT),y
+            cmp   #FIFO_FTYPE
+            bne   :no
+            ldy   #RD_AUX
+            lda   (LS_ENT),y
+            cmp   #<FIFO_ATYPE
+            bne   :no
+            iny
+            lda   (LS_ENT),y
+            cmp   #>FIFO_ATYPE
+            bne   :no
+            ldy   #RD_EOF
+            lda   (LS_ENT),y
+            iny
+            ora   (LS_ENT),y
+            iny
+            ora   (LS_ENT),y
+            bne   :no
+            sec
+            rts
+:no         clc
+            rts
+
+LS_ARGNODE  lda   GFIPARM_FTYP
+            cmp   #FIFO_FTYPE
+            bne   :no
+            lda   GFIPARM_AUX
+            cmp   #<FIFO_ATYPE
+            bne   :no
+            lda   GFIPARM_AUX+1
+            cmp   #>FIFO_ATYPE
+            bne   :no
+            sec
+            rts
+:no         clc
             rts
 
 *-- PRINTBLKS -- U2DEC_VAL in ProDOS blocks, then one space.
@@ -547,6 +602,7 @@ BINSTR      asc   "BIN"
 *-- convention above.
 BLKSTR      dfb   $C2,$CC,$CB,0
 CHRSTR      dfb   $C3,$C8,$D2,0
+FIFSTR      dfb   $C6,$C9,$C6,0       ;FIFO-1: `FIF`
 DIRSTR      asc   "DIR"
             dfb   0
 SYSSTR      asc   "SYS"

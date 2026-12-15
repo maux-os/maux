@@ -1,7 +1,9 @@
 * See T.PROCESSTE.TXT: "processtest.s -- task #12 acceptance im"
 
 PTRP        equ   $E6
-NBLOCKS     equ   65       ;64->65 2026-10-22 (OPEN-RW-2: kernel
+NBLOCKS     equ   66       ;65->66 2026-11-05 (FIFO-1 step 1:
+                           ;+605 B kernel, 466 B over $8A00);
+                           ;64->65 2026-10-22 (OPEN-RW-2: kernel
                            ;grew 12 B past $8800); 62->64
                            ;2026-09-25: found already
                            ;684 B over $8400 before this session
@@ -200,6 +202,7 @@ K_BLTN_LEN_HI
             put   ../kernel/entry.s
             put   ../kernel/entry2.s
             put   ../kernel/ffpage.s
+            put   ../kernel/ffstamp.s
             put   ../kernel/sched.s
             put   ../kernel/sched2.s
             put   ../kernel/bankcopy.s
@@ -211,6 +214,7 @@ K_BLTN_LEN_HI
             put   ../kernel/procfile3.s
             put   ../kernel/procfile5.s
             put   ../kernel/procdevs.s
+            put   ../kernel/kbstores.s
             put   ../kernel/vroot.s
             put   ../kernel/ultraterm.s
             put   ../kernel/ultraterm2.s

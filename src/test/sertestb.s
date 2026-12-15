@@ -273,8 +273,13 @@ TXBYTES     dfb   $41,$42,$43     ;'A','B','C' -- plain bytes,
 
 PAR_PROC_LEN equ *-PARENT_PROC
 
-            ds    $8000-*   ;+3 blk 2026-09-25: found already
-                                     ;920B over $7600 before
+            ds    $8400-*   ;62 (2026-11-05, FIFO-1: +605 B,
+                                     ;122 over $8200); 61
+                          ;(2026-11-03, PIPE-HARDEN: +122 B
+                                     ;kernel, 30 over $8000);
+                                     ;+3 blk 2026-09-25: found
+                                     ;already 920B over $7600
+                                     ;before
                                      ;this session touched
                                      ;anything; this session's
                                      ;own kernel growth

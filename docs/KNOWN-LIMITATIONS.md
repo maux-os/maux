@@ -182,8 +182,10 @@ and not an accident (docs/SERIAL.md sec 3d):
   docs/POSIX-HARNESS.md); and vi's named registers and multi-line
   characterwise yank (3b8aa5d9, 2026-10-07; `vi` was 64/66).
 
-  The 14 that remain are mostly not "not yet": no floating point for
-  `printf %e/%f/%g/%a`; the BRE-only ruling for `grep -E`; no ProDOS mode for
+  The 13 that remain (measured 2026-11-09 with egrep: 849 cases conform,
+  13 held red -- `grep -E` left the list when it began handing off to egrep)
+  are mostly not "not yet": no floating-point engine in
+  `printf` for `%e/%f/%g/%a` (only awk loads one); no ProDOS mode for
   `mkdir -m`; no rwx mapping and no user database for `find -perm/-user/-group`;
   a one-page run buffer for `strings -n`; and `sort -k`'s `d`, `i` and `N.C`.
   [POSIX-GAPS.md](POSIX-GAPS.md) sec 6b holds the split and the cost of each.
@@ -193,12 +195,13 @@ and not an accident (docs/SERIAL.md sec 3d):
   (2026-09-17) the SUM of ordinary files reaches it, and the end-to-end
   registry pins a case whose three ~46 KB operands total 140,544. Widening the
   counters is the named trigger for retiring that entry.
-- Fourteen utility cases are deliberately held red (above) and named in
+- Thirteen utility cases are deliberately held red (above) and named in
   `docs/POSIX-GAPS.md`; there are also historical option families and
   operations that have no ProDOS analogue that are not scored at all.
 - Important shell divergences include no functions, no arithmetic expansion,
-  and no pipeline-fed `while` body. `awk`, `bc`, `m4`, and `pax` are the large
-  applicable POSIX utilities not supplied. The utility inventory is
+  and no pipeline-fed `while` body. `bc`, `m4`, and `pax` are the large
+  applicable POSIX utilities not supplied (`awk` ships on the release disk;
+  see the awk section below). The utility inventory is
   `docs/POSIX-GAPS.md`; the open shell divergences (G1..G28: a double-quoted
   glob character in a mixed word, a loop in an EXIT trap, a `$( )` left open
   across lines, and the rest) are its sec 3b, each with the input that shows
@@ -318,3 +321,35 @@ program. Accepted limits (docs/PLASM-FIX-NOTES.md; `man plasm`):
   revisit: someone developing PLASMA on the target rather than
   cross-compiling for it, or a lesson that wants a cooked program built
   on the disk.
+
+## awk (`awk`, on the release disk)
+
+`/bin/awk` is a new awk written in PLASMA for a 64K process, byte-compared
+against Kernighan's awk (version 20200816) by `check-awk`. It speaks ERE
+and so does `egrep` (`grep -E` hands off to it); grep itself, sed, ed, vi
+and ex stay BRE. Its numbers are IEEE
+double precision, done by Apple's SANE package, which it loads from
+`/usr/lib/SANE` into the process language card at start (a missing file is a
+clean diagnostic, not a crash). Accepted limits (`man awk`; docs/AWK-NOTES.md
+sec 14):
+
+- **Refused, with a named diagnostic and exit status 2:** user functions,
+  `getline` in every form, pipes (`|` after `print`/`printf`), `system`,
+  `close`, `rand`/`srand`, `exp`/`log`/`sin`/`cos`/`atan2`, `ENVIRON`,
+  `nextfile`, an empty or multi-character `RS`, a non-integral exponent,
+  `printf %a`, and a few regular-expression shapes (listed in `man awk`).
+  Nothing is silently dropped. Trigger to revisit: a lesson or user needs one
+  of them; each is a size decision against the memory below.
+- **The whole program lives in one arena of about 12 KB.** Strings, records
+  and fields are 255 characters at most; a record has at most 40 fields; there
+  are 49 variables of your own; three files may be open for output. About 174
+  integer-keyed array elements fit (165 with four-character string keys). A
+  program that runs out stops with `out of memory`, status 2.
+- **Nesting is bounded by the 256-byte hardware stack, not the heap.** At
+  least 10 levels of the worst construct are guaranteed; deeper programs are
+  refused with `program too deeply nested`, status 2.
+- **Hexadecimal, `inf` and `nan` strings are not numbers** (POSIX; `"0x1A"+0`
+  is 0), and CR, LF and CRLF all end a record (the maux text convention).
+- **awk does not link liba**: its language card belongs to its number layer,
+  which is why `check-awk-nolib` pins that the modules import only
+  CMDSYS, FILEIO and AWKNUM.

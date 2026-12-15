@@ -1,0 +1,665 @@
+//
+// awknumt.pla -- the check-awknum driver (docs/AWK-NOTES.md sec 11).
+//
+//   awknumt IN OUT
+//
+// Reads IN, one case per line (LF or CR ended, low ASCII, tokens
+// separated by single spaces), drives the AWKNUM interface ON THE
+// MACHINE and writes one result line per case to OUT:
+//
+//   add|sub|mul|div|mod A B FMT    -> R <formatted> | E <n>
+//   neg|trunc|sqrt A FMT           -> R <formatted>
+//   fmt A FMT                      -> R <formatted>   (parse, format)
+//   str A                          -> R <awk number-to-string>
+//   cmp A B                        -> R -1 | 0 | 1
+//   parse A                        -> R <consumed> <%.17g>
+//   toi A                          -> R <int32>
+//   xadd|xsub|xmul|xdiv|xmod A B               -> R <int?>  ("I" if the result cell
+//                                     is a tagged int32, else "X")
+//   warm                           -> R <numwarm> <numlcsum>
+//
+// FMT is a printf conversion spec such as %.6g or %+08.3f.
+//
+include "inc/cmdsys.plh"
+include "inc/fileio.plh"
+include "inc/args.plh"
+include "inc/awknum.plh"
+
+byte ibuf[256]
+byte obuf[512]
+byte line[300]
+byte ca[10]
+byte cb[10]
+byte cr[10]
+const FBCAP = 1100
+byte fbuf[FBCAP]
+word tokp[4]
+word tokl[4]
+word iref
+word oref
+word ifill
+word ipos
+word opos
+word ntok
+word lineno
+byte werr
+word fflags
+word fwidth
+word fprec
+word fconv
+
+def flush()#0
+    if opos
+        if fileio:write(oref, @obuf, opos) <> opos
+            werr = 1
+        fin
+        opos = 0
+    fin
+end
+def oc(c)#0
+    obuf[opos] = c
+    opos = opos + 1
+    if opos >= 480
+        flush()
+    fin
+end
+def ostr(p, n)#0
+    word i
+
+    i = 0
+    while i < n
+        oc(^(p + i))
+        i = i + 1
+    loop
+end
+def oint(v)#0
+    if v == $8000
+        oc('-'); oc('3'); oc('2'); oc('7'); oc('6'); oc('8')
+        return
+    fin
+    if v < 0
+        oc('-')
+        v = -v
+    fin
+    if v >= 10
+        oint(v / 10)
+    fin
+    oc('0' + (v % 10))
+end
+//
+// getline -- next line into line[], -1 at end of input.
+//
+def getline()#1
+    word n
+    byte c
+
+    n = 0
+    while TRUE
+        if ipos >= ifill
+            ifill = fileio:read(iref, @ibuf, 256)
+            ipos = 0
+            if ifill == 0
+                if n == 0
+                    return -1
+                fin
+                line[n] = 0
+                return n
+            fin
+        fin
+        c = ibuf[ipos] & $7F
+        ipos = ipos + 1
+        if c == $0A or c == $0D
+            if n
+                line[n] = 0
+                return n
+            fin
+        elsif n < 290
+            line[n] = c
+            n = n + 1
+        fin
+    loop
+    return -1
+end
+def tokenize(n)#0
+    word i, k
+
+    ntok = 0
+    i = 0
+    while i < n and ntok < 4
+        while i < n and line[i] == ' '
+            i = i + 1
+        loop
+        if i < n
+            tokp[ntok] = @line + i
+            while i < n and line[i] <> ' '
+                i = i + 1
+            loop
+            tokl[ntok] = (@line + i) - tokp[ntok]
+            ntok = ntok + 1
+        fin
+    loop
+    // token encoding: _ is a space, ~ a tab, a lone @ the empty string
+    k = 1
+    while k < ntok
+        if tokl[k] == 1 and ^tokp[k] == '@'
+            tokl[k] = 0
+        else
+            i = 0
+            while i < tokl[k]
+                if ^(tokp[k] + i) == '_'
+                    ^(tokp[k] + i) = ' '
+                elsif ^(tokp[k] + i) == '~'
+                    ^(tokp[k] + i) = 9
+                fin
+                i = i + 1
+            loop
+        fin
+        k = k + 1
+    loop
+end
+//
+// the FMT token -> flags, width, precision, conversion
+//
+def parsefmt(tn)#0
+    word p, i, n
+    byte c
+
+    fflags = 0
+    fwidth = 0
+    fprec = -1
+    fconv = 'g'
+    if tn >= ntok
+        fprec = 6
+        return
+    fin
+    p = tokp[tn]
+    n = tokl[tn]
+    i = 1
+    while i < n
+        c = ^(p + i)
+        if c == '-'
+            fflags = fflags | 1
+        elsif c == '+'
+            fflags = fflags | 2
+        elsif c == ' '
+            fflags = fflags | 4
+        elsif c == '#'
+            fflags = fflags | 8
+        elsif c == '0'
+            fflags = fflags | 16
+        else
+            break
+        fin
+        i = i + 1
+    loop
+    while i < n and ^(p + i) >= '0' and ^(p + i) <= '9'
+        fwidth = fwidth * 10 + (^(p + i) - '0')
+        i = i + 1
+    loop
+    if i < n and ^(p + i) == '.'
+        i = i + 1
+        fprec = 0
+        while i < n and ^(p + i) >= '0' and ^(p + i) <= '9'
+            fprec = fprec * 10 + (^(p + i) - '0')
+            i = i + 1
+        loop
+    fin
+    if i < n
+        fconv = ^(p + i)
+    fin
+end
+def outfmt(c)#0
+    word n
+
+    n = numfmt(@fbuf, FBCAP, c, fconv, fflags, fwidth, fprec)
+    if n == -2
+        oc('E'); oc(' '); oc('1'); oc('0')      // not a conversion we do
+        return
+    elsif n < 0
+        oc('E'); oc(' '); oc('9')               // does not fit
+        return
+    fin
+    oc('R')
+    oc(' ')
+    ostr(@fbuf, n)
+end
+//
+// dobench(k, reps) -- call one interface routine reps times on fixed
+// operands; the gate times it from the host (cycles per call =
+// (cycles(reps) - cycles(0)) / reps). k: 1 int add, 2 int mul, 3 exact
+// int div, 4 int mod, 5 int cmp, 6 ext add, 7 ext sub, 8 ext mul,
+// 9 ext div, 10 ext cmp, 11 ext mod, 12 int add overflowing into SANE,
+// 13-16 parse "12345" "12345.678" "0.1" "-3.14159e2", 17 %d int,
+// 18 %d ext, 19 %.6g ext, 20 %.2f, 21 %e, 22 numstr int, 23 numstr ext,
+// 24 numstr integral ext, 25 trunc, 26 sqrt, 27 int+ext add, 28-29 parse 123.45
+// and 17 digits, 30 %x of an int, 31 %u of 2^40, 32 %.30f of 0.1 (exact digits),
+// 33 parse of 35 digits (the midpoint test), 34 %d of 1e10, 35 numstr 1e30, 0 empty.
+//
+def dobench(k, reps)#0
+    word i, n
+
+    numparse(@ca, "12345" + 1, 5)
+    numparse(@cb, "678" + 1, 3)
+    if k >= 6 and k <= 11
+        numparse(@ca, "12.5" + 1, 4)
+        numparse(@cb, "7.25" + 1, 4)
+    elsif k == 3
+        numparse(@ca, "100" + 1, 3)
+        numparse(@cb, "5" + 1, 1)
+    elsif k == 4
+        numparse(@ca, "1234" + 1, 4)
+        numparse(@cb, "10" + 1, 2)
+    elsif k == 12
+        numparse(@ca, "2147483647" + 1, 10)
+        numparse(@cb, "1" + 1, 1)
+    elsif k == 18
+        numparse(@ca, "3.5" + 1, 3)
+    elsif k == 19 or k == 23 or k == 25 or k == 26
+        numparse(@ca, "3.14159" + 1, 7)
+    elsif k == 20 or k == 21
+        numparse(@ca, "1234.5678" + 1, 9)
+    elsif k == 24
+        numparse(@ca, "1e15" + 1, 4)
+    elsif k == 30
+        numparse(@ca, "255" + 1, 3)
+    elsif k == 31
+        numparse(@ca, "1099511627776" + 1, 13)
+    elsif k == 32
+        numparse(@ca, "0.1" + 1, 3)
+    elsif k == 34
+        numparse(@ca, "10000000000" + 1, 11)
+    elsif k == 35
+        numparse(@ca, "1e30" + 1, 4)
+    elsif k == 27
+        numparse(@ca, "3" + 1, 1)
+        numparse(@cb, "0.5" + 1, 3)
+    fin
+    if k == 0
+        for i = 1 to reps
+            n = 0
+        next
+    elsif k == 1
+        for i = 1 to reps
+            numadd(@cr, @ca, @cb)
+        next
+    elsif k == 2
+        for i = 1 to reps
+            nummul(@cr, @ca, @cb)
+        next
+    elsif k == 3
+        for i = 1 to reps
+            numdiv(@cr, @ca, @cb)
+        next
+    elsif k == 4
+        for i = 1 to reps
+            nummod(@cr, @ca, @cb)
+        next
+    elsif k == 5
+        for i = 1 to reps
+            numcmp(@ca, @cb)
+        next
+    elsif k == 6
+        for i = 1 to reps
+            numadd(@cr, @ca, @cb)
+        next
+    elsif k == 7
+        for i = 1 to reps
+            numsub(@cr, @ca, @cb)
+        next
+    elsif k == 8
+        for i = 1 to reps
+            nummul(@cr, @ca, @cb)
+        next
+    elsif k == 9
+        for i = 1 to reps
+            numdiv(@cr, @ca, @cb)
+        next
+    elsif k == 10
+        for i = 1 to reps
+            numcmp(@ca, @cb)
+        next
+    elsif k == 11
+        for i = 1 to reps
+            nummod(@cr, @ca, @cb)
+        next
+    elsif k == 12
+        for i = 1 to reps
+            numadd(@cr, @ca, @cb)
+        next
+    elsif k == 13
+        for i = 1 to reps
+            numparse(@cr, "12345" + 1, 5)
+        next
+    elsif k == 14
+        for i = 1 to reps
+            numparse(@cr, "12345.678" + 1, 9)
+        next
+    elsif k == 15
+        for i = 1 to reps
+            numparse(@cr, "0.1" + 1, 3)
+        next
+    elsif k == 16
+        for i = 1 to reps
+            numparse(@cr, "-3.14159e2" + 1, 10)
+        next
+    elsif k == 28
+        for i = 1 to reps
+            numparse(@cr, "123.45" + 1, 6)
+        next
+    elsif k == 29
+        for i = 1 to reps
+            numparse(@cr, "0.12345678901234567" + 1, 19)
+        next
+    elsif k == 30
+        for i = 1 to reps
+            numfmt(@fbuf, FBCAP, @ca, 'x', 0, 0, -1)
+        next
+    elsif k == 31
+        for i = 1 to reps
+            numfmt(@fbuf, FBCAP, @ca, 'u', 0, 0, -1)
+        next
+    elsif k == 32
+        for i = 1 to reps
+            numfmt(@fbuf, FBCAP, @ca, 'f', 0, 0, 30)
+        next
+    elsif k == 33
+        for i = 1 to reps
+            numparse(@cr, "1.2345678901234567890123456789012345" + 1, 36)
+        next
+    elsif k == 34
+        for i = 1 to reps
+            numfmt(@fbuf, FBCAP, @ca, 'd', 0, 0, -1)
+        next
+    elsif k == 35
+        for i = 1 to reps
+            numstr(@fbuf, @ca)
+        next
+    elsif k == 17
+        for i = 1 to reps
+            numfmt(@fbuf, FBCAP, @ca, 'd', 0, 0, -1)
+        next
+    elsif k == 18
+        for i = 1 to reps
+            numfmt(@fbuf, FBCAP, @ca, 'd', 0, 0, -1)
+        next
+    elsif k == 19
+        for i = 1 to reps
+            numfmt(@fbuf, FBCAP, @ca, 'g', 0, 0, 6)
+        next
+    elsif k == 20
+        for i = 1 to reps
+            numfmt(@fbuf, FBCAP, @ca, 'f', 0, 0, 2)
+        next
+    elsif k == 21
+        for i = 1 to reps
+            numfmt(@fbuf, FBCAP, @ca, 'e', 0, 0, 6)
+        next
+    elsif k == 22
+        for i = 1 to reps
+            numstr(@fbuf, @ca)
+        next
+    elsif k == 23
+        for i = 1 to reps
+            numstr(@fbuf, @ca)
+        next
+    elsif k == 24
+        for i = 1 to reps
+            numstr(@fbuf, @ca)
+        next
+    elsif k == 25
+        for i = 1 to reps
+            numtrunc(@cr, @ca)
+        next
+    elsif k == 26
+        for i = 1 to reps
+            numsqrt(@cr, @ca)
+        next
+    elsif k == 27
+        for i = 1 to reps
+            numadd(@cr, @ca, @cb)
+        next
+    fin
+end
+def docase(n)#0
+    word r, lo, hi, k
+    byte path, qf
+
+    // q prefix: the operands become int32 CELLS (numtoi -> numset), the
+    // only way to reach INT_MIN as an int cell (the parser makes the text
+    // -2147483648 extended)
+    qf = 0
+    if line[0] == 'q' and n > 1
+        qf = 1
+        for k = 0 to n - 1
+            line[k] = line[k + 1]
+        next
+        n = n - 1
+    fin
+    tokenize(n)
+    if ntok == 0
+        return
+    fin
+    if tokl[0] == 5 and line[0] == 'b'
+        numparse(@ca, tokp[1], tokl[1])
+        numparse(@cb, tokp[2], tokl[2])
+        k, drop = numtoi(@ca)
+        r, drop = numtoi(@cb)
+        dobench(k, r)
+        oc('R'); oc(' '); oint(k); oc(' '); oint(r); oc($0A)
+        return
+    fin
+    if tokl[0] == 4 and line[0] == 'w' and line[1] == 'a'
+        oc('R'); oc(' ')
+        oint(numwarm())
+        oc(' ')
+        oint(numlcsum())
+        oc($0A)
+        return
+    fin
+    if tokl[0] == 6 and line[0] == 'h' and line[1] == 'p'
+        // hparse: the same scan over HIGH-bit text (maux text polarity)
+        for k = 0 to tokl[1] - 1
+            ^(tokp[1] + k) = ^(tokp[1] + k) | $80
+        next
+    fin
+    numparse(@ca, tokp[1], tokl[1])
+    if ntok > 2
+        numparse(@cb, tokp[2], tokl[2])
+    fin
+    if qf
+        lo, hi = numtoi(@ca)
+        numset(@ca, lo, hi)
+        if ntok > 2 and line[0] <> 'f'
+            lo, hi = numtoi(@cb)
+            numset(@cb, lo, hi)
+        fin
+    fin
+    k = line[0]
+    path = 0
+    if k == 'a' and line[1] == 'd'
+        numadd(@cr, @ca, @cb)
+        parsefmt(3)
+        outfmt(@cr)
+    elsif k == 's' and line[1] == 'u'
+        numsub(@cr, @ca, @cb)
+        parsefmt(3)
+        outfmt(@cr)
+    elsif k == 'm' and line[1] == 'u'
+        nummul(@cr, @ca, @cb)
+        parsefmt(3)
+        outfmt(@cr)
+    elsif k == 'd'
+        r = numdiv(@cr, @ca, @cb)
+        if r
+            oc('E'); oc(' '); oint(r)
+        else
+            parsefmt(3)
+            outfmt(@cr)
+        fin
+    elsif k == 'm' and line[1] == 'o'
+        r = nummod(@cr, @ca, @cb)
+        if r
+            oc('E'); oc(' '); oint(r)
+        else
+            parsefmt(3)
+            outfmt(@cr)
+        fin
+    elsif k == 'n'
+        numneg(@cr, @ca)
+        parsefmt(2)
+        outfmt(@cr)
+    elsif k == 't' and line[1] == 'r'
+        numtrunc(@cr, @ca)
+        parsefmt(2)
+        outfmt(@cr)
+    elsif k == 's' and line[1] == 'q'
+        numsqrt(@cr, @ca)
+        parsefmt(2)
+        outfmt(@cr)
+    elsif k == 'f'
+        parsefmt(2)
+        outfmt(@ca)
+    elsif k == 's' and line[1] == 't'
+        r = numstr(@fbuf, @ca)
+        oc('R'); oc(' ')
+        ostr(@fbuf, r)
+    elsif k == 'c'
+        oc('R'); oc(' ')
+        oint(numcmp(@ca, @cb))
+    elsif k == 'r' and line[1] == 't'
+        // rtrip: numtoi -> numset -> %d
+        lo, hi = numtoi(@ca)
+        numset(@cr, lo, hi)
+        fconv = 'd'
+        fflags = 0
+        fwidth = 0
+        fprec = -1
+        r = numfmt(@fbuf, FBCAP, @cr, fconv, fflags, fwidth, fprec)
+        oc('R'); oc(' ')
+        ostr(@fbuf, r)
+    elsif (k == 'p' and line[1] == 'a') or (k == 'h' and line[1] == 'p')
+        r = numparse(@ca, tokp[1], tokl[1])
+        oc('R'); oc(' ')
+        oint(r)
+        oc(' ')
+        fconv = 'g'
+        fflags = 0
+        fwidth = 0
+        fprec = 17
+        r = numfmt(@fbuf, FBCAP, @ca, fconv, fflags, fwidth, fprec)
+        ostr(@fbuf, r)
+    elsif k == 't' and line[1] == 'o'
+        lo, hi = numtoi(@ca)
+        oc('R'); oc(' ')
+        oint(hi)
+        oc(' ')
+        oint(lo)
+    elsif k == 'h'
+        r = line[1]
+        if r == 'd'
+            numdiv(@cr, @ca, @cb)
+        elsif r == 'm'
+            nummul(@cr, @ca, @cb)
+        else
+            memcpy(@cr, @ca, 10)
+        fin
+        oc('R'); oc(' ')
+        for k = 9 downto 0
+            r = cr[k] >> 4
+            oc(r + ((r > 9) ?? 55 :: 48))
+            r = cr[k] & 15
+            oc(r + ((r > 9) ?? 55 :: 48))
+        next
+    elsif k == 'x'
+        r = line[1]
+        if r == 'a'
+            numadd(@cr, @ca, @cb)
+        elsif r == 's'
+            numsub(@cr, @ca, @cb)
+        elsif r == 'd'
+            path = numdiv(@cr, @ca, @cb)
+        elsif r == 'm' and line[2] == 'o'
+            path = nummod(@cr, @ca, @cb)
+        else
+            nummul(@cr, @ca, @cb)
+        fin
+        oc('R'); oc(' ')
+        if path
+            oc('E')
+        elsif numisint(@cr)
+            oc('I')
+        else
+            oc('X')
+        fin
+    else
+        oc('E'); oc(' '); oc('?')
+    fin
+    oc($0A)
+end
+def run()#1
+    word arg, n, r
+
+    arg = argNext(argFirst)         // argFirst is the program's own name (PLASM-FIX)
+    if not ^arg
+        puts("usage: awknumt IN OUT\n")
+        return 1
+    fin
+    iref = openx(arg, OPEN_RO)
+    if not iref
+        puts("awknumt: cannot open input\n")
+        return 1
+    fin
+    arg = argNext(arg)
+    if not ^arg
+        puts("usage: awknumt IN OUT\n")
+        return 1
+    fin
+    fileio:destroy(arg)
+    fileio:create(arg, $04, 0)
+    oref = openx(arg, OPEN_PLAIN)
+    if not oref
+        puts("awknumt: cannot open output\n")
+        return 1
+    fin
+    r = numinit()
+    if r == 1
+        puts("awknumt: /usr/lib/SANE: cannot open\n")
+        return 3
+    elsif r == 2
+        puts("awknumt: /usr/lib/SANE: not the FP6502 image\n")
+        return 4
+    elsif r == 3
+        puts("awknumt: language-card glue missing or overwritten\n")
+        return 6
+    fin
+    ifill = 0
+    ipos = 0
+    opos = 0
+    werr = 0
+    lineno = 0
+    n = getline()
+    while n >= 0
+        lineno = lineno + 1
+        if n > 0 and line[0] <> '#'
+            docase(n)
+        fin
+        n = getline()
+    loop
+    flush()
+    fileio:close(oref)
+    fileio:close(iref)
+    if werr
+        puts("awknumt: output write failed (volume full?)\n")
+        return 5
+    fin
+    puts("awknumt: done ")
+    puti(lineno)
+    puts(" warm=")
+    puti(numwarm())
+    puts(" rel=")
+    puti(numreleased())
+    putln
+    return 0
+end
+return run()
+done

@@ -43,9 +43,15 @@ DELETE_EXEMPT = {}
 
 # Scripts that run merlin32, and where each puts what it writes.
 MERLIN_ROSTER = {
+    'scripts/check_egrep_zp.py':
+        'private tree (arena.private_tree: mkdtemp, removed after); it '
+        'reads that tree\'s egrep listing',
     'scripts/arena.py':
         'private tree (private_tree: mkdtemp, removed after); the one '
         'helper the symbol-reading gates use',
+    'scripts/check_shcensus.py':
+        'private tree (arena.private_tree: mkdtemp, removed after); it '
+        'also reads that tree\'s sh.bin, which the shared build/ never sees',
     'scripts/check_bye.py':
         'its own directory build/byee2e (a generated probe)',
     'scripts/check_iobuf.py':

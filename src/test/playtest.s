@@ -26,6 +26,7 @@ KBSS        equ   $0A00        ;kernel scratch home
             put   ../../inc/mm.annex.equ
             put   ../../inc/mm.annex2.equ
             put   ../../inc/mm.lseg.equ
+            put   ../../inc/mm.bseg.equ
             put   ../../inc/sc.proc.equ
             put   ../../inc/sc.status.equ
             put   ../../inc/sc.file.equ
@@ -70,6 +71,7 @@ K_IRQ_HOOK  ds    2
             put   ../kernel/entry.s
             put   ../kernel/entry2.s
             put   ../kernel/ffpage.s
+            put   ../kernel/ffstamp.s
             put   ../kernel/sched.s
             put   ../kernel/sched2.s
             put   ../kernel/mouse.s
@@ -148,6 +150,7 @@ K_IRQ_HOOK  ds    2
 * -- correctness-neutral (an ordinary put module with no fall-
 * -- through or physical-adjacency dependency on its neighbors).
             put   ../kernel/procdev.s
+            put   ../kernel/kbstore.s
 
             put   playtestb.s
 
@@ -189,10 +192,20 @@ KSEG_LOW
             put   ../kernel/kdevblk.s
 KSEG_END
 * -- LSEG (docs/LOOP-S1.md ruling 2026-10-10): the play-only low
-* -- segment, main $1300-$16FF, laid down CONTIGUOUSLY after the
+* -- segment, main $1300-$1AFF, laid down CONTIGUOUSLY after the
 * -- KSEG block and cut off by split_kseg.py into MAUXPLAY_LSEG.
 * -- It is the true tail of the manifest, as KSEG was.
 LSEG_LOW
             org   LSEG_ORG
             put   ../kernel/loopseg.s
 LSEG_END
+* -- BSEG (docs/KSPACE3.md): the play-only boot-once segment,
+* -- laid
+* -- down CONTIGUOUSLY after LSEG (the tail of the manifest)
+* -- and cut off by split_kseg.py into MAUXPLAY_BSEG. ENTRY
+* -- (playtestb.s) loads it from the volume at $A400, jumps to
+* -- BOOT_TAIL; SCH_START abandons it.
+BSEG_LOW
+            org   BSEG_ORG
+            put   playbseg.s
+BSEG_END

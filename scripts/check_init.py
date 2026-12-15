@@ -724,8 +724,18 @@ def frozen_phase():
         if not hit.get('hit'):
             out.append(f'frozen: never reached ENTRY ({hit})')
             return out
+        # CHECKPOINT 1 (ENTRY): the timer probe reads K_TIMER_FORCE
+        # BEFORE PRC_INIT, so it must be written here, not later.
         c.call_tool('poke', {'addr': B.sym(LISTING, 'K_TIMER_FORCE'),
                              'bytes': [1], 'bank': 'main'})
+        # CHECKPOINT 2 (BOOT_TAIL, KSPACE3): the parent payload (and
+        # its path text) lives in BSEG now; before BOOT_TAIL the
+        # segment is not loaded and its load would overwrite a poke.
+        hit = c.call_tool('until_pc', {'pc': B.sym(LISTING, 'BOOT_TAIL'),
+                                       'max_cycles': 200_000_000})
+        if not hit.get('hit'):
+            out.append(f'frozen: never reached BOOT_TAIL ({hit})')
+            return out
         # "/bin/sh" -> "/bin/sx": the text init copies into its bank
         c.call_tool('poke', {'addr': B.sym(LISTING, 'SHBIN_PTH_TXT') + 6,
                              'bytes': [0xF8], 'bank': 'main'})

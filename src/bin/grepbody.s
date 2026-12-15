@@ -41,6 +41,10 @@ START       stz   NPAT
             lda   #<GREPOPTS
             ldx   #>GREPOPTS
             jsr   OPTINIT
+            jsr   HOSCAN                   ;-E: hand off
+                                           ;(grephand.s)
+            beq   :optlp
+            jmp   HANDOFF
 :optlp      jsr   GETOPT
             bcs   :optdone
             cmp   #$F6                     ;'v' invert
@@ -619,8 +623,7 @@ PATFILE     lda   #<PATHBUF
 * both sides to seven bits looks like the neutral choice and
 * breaks the matcher: liba's regex engine recognises its own
 * metacharacters as HIGH-BIT literals, so a masked pattern
-* turns
-* '.' and '*' into ordinary characters. check-e2e said so
+* turns '.' and '*' into ordinary characters. check-e2e said so
 * immediately -- `GREP A.B`, `a.*t` and `a*al` all stopped
 * matching while plain literals still worked.
 *
@@ -943,7 +946,7 @@ TOOMANY     asc   "grep: too many patterns"
 NOPATF      asc   "grep: cannot open pattern file"
             dfb   $8D,$00
 EMPTYRE     dfb   $00
-USAGE       asc   "usage: grep [-cFilnqsvx][-e RE][-f F] RE.."
+USAGE       asc   "usage: grep [-cEFilnqsvx][-e RE][-f F] RE.."
             dfb   $8D,$00
 ERRMSG      asc   "grep: cannot open "
             dfb   $00
@@ -954,7 +957,7 @@ M_STDIN     asc   "(standard input)"
 *-- ':' marks -e as argument-taking (src/liba/getopt.s). The
 *-- banner and this string are checked against each other by
 *-- eye only -- an advertised flag missing here is unreachable.
-GREPOPTS    asc   "cnvilse:qxFf:"
+GREPOPTS    asc   "cnvilse:qxFf:E"
             dfb   0
 
 OPARM       dfb   OPEN_RO

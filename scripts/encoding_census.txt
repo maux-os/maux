@@ -24,6 +24,7 @@
 # ---- covered: a check_encoding.py row runs it on foreign text --------
 cat covered | cat /mnt/MAUX/LOW | byte pump; also the control that looks fine when others are not
 grep covered | grep b /mnt/MAUX/LOW | 14-tool sweep 2026-09-21
+egrep covered | egrep b /mnt/MAUX/LOW | EGREP B1: $0D and $8D both end a line
 tr covered | tr a-z A-Z < /mnt/MAUX/LOW | table twins marked at setup; also the round-trip row
 wc covered | wc -l < /mnt/MAUX/LOWM | line count pinned at 3
 head covered | head -1 /mnt/MAUX/LOWM | first line only
@@ -96,6 +97,7 @@ umount exempt | path operand
 chmod exempt | path operands
 chtyp exempt | path operands and a ProDOS type
 mkdir exempt | path operands
+mkfifo exempt | path operands
 rmdir exempt | path operands
 rm exempt | path operands
 touch exempt | path operands

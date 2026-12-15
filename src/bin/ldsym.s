@@ -116,6 +116,10 @@ PASS1       lda   LNKADDR
             sta   SEGCUR2
             lda   SEGADR2+1
             sta   SEGCUR2+1
+            lda   SEGADR3           ;and run 3's
+            sta   SEGCUR3
+            lda   SEGADR3+1
+            sta   SEGCUR3+1
             stz   ND_I
 :modloop    lda   ND_I
             cmp   NMODS
@@ -145,7 +149,9 @@ PASS1       lda   LNKADDR
             sta   MODBASE_H,x
             sta   ND_BASE+1
             bra   :advance
-:segmod     cmp   #2
+:segmod     cmp   #3
+            beq   :seg3
+            cmp   #2
             beq   :seg2
             lda   SEGCUR
             sta   MODBASE_L,x
@@ -174,6 +180,20 @@ PASS1       lda   LNKADDR
             lda   SEGCUR2+1
             adc   ND_CODE+1
             sta   SEGCUR2+1
+            bra   :advance
+:seg3       lda   SEGCUR3
+            sta   MODBASE_L,x
+            sta   ND_BASE
+            lda   SEGCUR3+1
+            sta   MODBASE_H,x
+            sta   ND_BASE+1
+            clc
+            lda   SEGCUR3
+            adc   ND_CODE
+            sta   SEGCUR3
+            lda   SEGCUR3+1
+            adc   ND_CODE+1
+            sta   SEGCUR3+1
 :advance    clc
             lda   NEXTADR
             adc   ND_CODE

@@ -233,13 +233,17 @@ def arena_span(prog_name):
     start = syms['LIBA_ZPG']
 
     prog_file = f'{prog_name}.s'
+    # A program MAY keep its `dum`/`dend` bss in a sibling `{name}bss.s` module chained after libabss (egrep's
+    # egrepbss.s: shared by the driver and the harnesses). Its rows carry that file's name; it is the program's OWN
+    # arena all the same (check_purity._bss_only_module chains it under the same LIBA_BSSEND anchor rule).
+    own_files = {prog_file, f'{prog_name}bss.s'}
     end = None
     for line in lines:
         m = ROW_RE.match(line)
         if not m:
             continue
         filename, kind, addr_hex, rest = m.groups()
-        if filename != prog_file or kind != 'Dum':
+        if filename not in own_files or kind != 'Dum':
             continue
         if rest.strip() == 'dend' and int(addr_hex, 16) > start:
             # `> start`: a program may carry a SECOND, literal-address

@@ -105,7 +105,7 @@ RD_SYN_DEVLST
 
 *---------------------------------------------------------------
 * RD_ZEROSIZE -- zero a fresh record's RD_EOF/RD_MDATE/RD_MTIME/
-* RD_BLOCKS (9 bytes, offsets RD_EOF..RD_BLOCKS+1) at (PTR0) --
+* RD_BLOCKS/RD_AUX (11 bytes, RD_EOF..RD_AUX+1) at (PTR0) --
 * every synthetic record (a volume, `dev`, or a device) reports
 * zero size/date. CLOBBERS: A, Y.
 *---------------------------------------------------------------
@@ -113,7 +113,7 @@ RD_ZEROSIZE ldy   #RD_EOF
             lda   #0
 :zloop      sta   (PTR0),y
             iny
-            cpy   #RD_EOF+9
+            cpy   #RD_EOF+11
             bne   :zloop
             rts
 

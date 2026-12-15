@@ -75,11 +75,14 @@ FIXTURES = {
 }
 
 
-def boot_client(boot):
+def boot_client(boot, reset_extra=None):
+    """reset_extra: optional dict merged into the `reset` args (e.g.
+    {'clock': False}); omitted, every caller boots the default machine
+    exactly as before."""
     env = dict(os.environ, VERILOGAPPLE_ROMS=ROMS_DIR)
     client = MCPClient([SUPERVISOR], env)
     client.initialize()
-    client.call_tool('reset', {'backend': 'fast'})
+    client.call_tool('reset', dict({'backend': 'fast'}, **(reset_extra or {})))
     r = client.call_tool('mount_disk', {'path': boot, 'unit': 1})
     if r.get('ok') is False:
         raise RuntimeError(f'mount_disk(unit 1) failed: {r}')

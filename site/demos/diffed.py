@@ -5,8 +5,11 @@ for ed. Feed it to ed and A becomes B, byte for byte, and cmp -- which
 a moment ago said "differ" -- says nothing. V7's answer to distributing
 changes, before there was a patch.
 
-A is grep's manual page; B is A with one line deleted and one word
-changed in three more. The edit script's commands are asserted against
+A is expr's manual page; B is A with one line deleted and one word
+changed in three more. (It was grep's page until grep.1 grew past what
+maux diff holds: both files share one ARENA_SIZE text arena, src/bin/
+diff.s, and the host checks that bound here so an overgrown page fails
+by name and not as "diff: input too large" on the glass.) The edit script's commands are asserted against
 the line numbers the host computes from the same bytes, and they must
 run bottom-up (so each line number is still true when ed reaches it).
 """
@@ -20,7 +23,8 @@ DEMO = dict(
     gate='check-demo-diffed',
 )
 
-SRC = '/USR/MAN/GREP'
+SRC = '/USR/MAN/EXPR'
+DIFF_ARENA = 6000               # src/bin/diff.s ARENA_SIZE, both files together
 DELETE = 4                      # the sed script below deletes line 4
 WORD = ('regular', 'REGULAR')   # ... and changes this word
 
@@ -29,6 +33,14 @@ def commands():
     """The ed commands `diff -e A B` must print, derived on the host
     from the same bytes: one per changed line, last line first."""
     lines = H.text(SRC)
+    # A and B both sit in diff's one text arena, a byte a character
+    # and one a line end; B is A less one line.
+    need = 2 * sum(len(x) + 1 for x in lines)
+    if need > DIFF_ARENA:
+        raise AssertionError(
+            '%s is too big for this demo: A and B need about %d bytes of '
+            "maux diff's %d-byte text arena (src/bin/diff.s ARENA_SIZE). "
+            'Pick a smaller page for SRC.' % (SRC, need, DIFF_ARENA))
     out = []
     for n, line in enumerate(lines, 1):
         if n == DELETE:
@@ -47,7 +59,7 @@ def run(t):
     t.press('\x0c')
     t.wait_prompt('clear screen')
     t.run_cmd_echoed('cd /tmp', 'cd')
-    t.run_cmd_echoed('cp /usr/man/GREP A', 'A')
+    t.run_cmd_echoed('cp /usr/man/EXPR A', 'A')
     t.run_cmd_echoed("sed 's/%s/%s/;%dd' A > B" % (WORD + (DELETE,)), 'B')
     t.expect_lines(0, 'sed printed nothing')
 

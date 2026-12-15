@@ -31,11 +31,12 @@ KINDS.
   file does not know is a hard failure naming the row, never a guess.
 
 SEGMENTS.  A manifest that carries a cold segment (today only the play
-image) assembles it after the labels KSEG_LOW and LSEG_LOW, and
-scripts/split_kseg.py cuts the raw output there: the flat part is the
-real `.SYSTEM`, the rest become the `_KSEG` and `_LSEG` sibling files
-(each padded to 256 B).  The ledger follows the same cut by LABEL, so
-three sections exist for that image: flat, kseg, lseg.
+image) assembles it after the labels KSEG_LOW, LSEG_LOW and BSEG_LOW,
+and scripts/split_kseg.py cuts the raw output there: the flat part is
+the real `.SYSTEM`, the rest become the `_KSEG`, `_LSEG` and `_BSEG`
+sibling files (each padded to 256 B).  The ledger follows the same cut
+by LABEL, so four sections exist for that image: flat, kseg, lseg,
+bseg.
 
 EXHAUSTIVENESS (the contract).  verify() fails, naming the rows, unless
   1. every row's Size equals the object bytes the listing prints for it;
@@ -68,7 +69,8 @@ DATA_MNEM = ('dfb', 'db', 'dw', 'da', 'dda', 'ddb', 'dd', 'asc', 'dci',
 PAD_COMMENT = re.compile(r'slack|align|pad|filler', re.I)
 ROW_RE = re.compile(r'\s*(\d+) \|')
 SYM_RE = re.compile(r'^\s*([A-Za-z0-9_]+)\s*=\s*\$([0-9A-Fa-f]+)\s*$')
-SEGMENTS = (('flat', None), ('kseg', 'KSEG_LOW'), ('lseg', 'LSEG_LOW'))
+SEGMENTS = (('flat', None), ('kseg', 'KSEG_LOW'), ('lseg', 'LSEG_LOW'),
+            ('bseg', 'BSEG_LOW'))
 KINDS = ('code', 'data', 'storage', 'pad')
 
 # sec 1.3 of docs/ARCH-REVIEW-MEMORY.md, as patterns on the module's
@@ -83,7 +85,7 @@ FAMILIES = (
                  'lazyfree.s', 'procfork.s')),
     ('entry', ('entry*.s', 'bankcopy.s', 'timer.s', 'ser.s',
                'procsig*.s', 'procbye.s')),
-    ('small', ('ffpage.s', 'kdisp.s', 'mouse.s')),
+    ('small', ('ffpage.s', 'ffstamp.s', 'kdisp.s', 'mouse.s')),
 )
 FAMILY_TEXT = {
     'console': 'tty*.s, ultraterm*.s',
@@ -91,7 +93,7 @@ FAMILY_TEXT = {
     'process': 'process*, procspawn*, spawn*, sched*, lazyfree, procfork',
     'entry': 'entry*, bankcopy, timer, ser, procsig*, procbye',
     'harness': 'src/test/*',
-    'small': 'ffpage, kdisp, mouse',
+    'small': 'ffpage, ffstamp, kdisp, mouse',
     'other kernel': 'every other src/kernel module',
 }
 FAMILY_ORDER = ('console', 'files', 'process', 'entry', 'harness',
@@ -340,7 +342,7 @@ def verify(led, build=BUILD):
     base = os.path.join(build, led.name)           # .../X.SYSTEM
     stem = base[:-len('.SYSTEM')] if base.endswith('.SYSTEM') else base
     files = [('flat', base)]
-    files += [(s, '%s_%s' % (stem, s.upper())) for s in ('kseg', 'lseg')
+    files += [(s, '%s_%s' % (stem, s.upper())) for s in ('kseg', 'lseg', 'bseg')
               if s in led.seglen]
     pos = 0
     attributed = sum(v[1] for v in led.buckets.values())

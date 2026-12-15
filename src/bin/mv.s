@@ -227,6 +227,9 @@ MERRFLG     ds    1
 MSRCIDX     ds    1
 IFLAG       ds    1
 PRINTED     ds    1
+NODEF       ds    1    ;FIFO-1: COPYFILE stores it before a read
+NACC        ds    1      ;FIFO-1: a moved node's access byte
+GEPARM      ds    5      ;FIFO-1: GET_EOF parmlist, built at use
 
 SRCBUF      ds    ARGBUFSZ
 DSTBUF      ds    ARGBUFSZ

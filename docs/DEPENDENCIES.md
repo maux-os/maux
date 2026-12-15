@@ -219,6 +219,48 @@ constructs its replacement from ProDOS 2.5's locked `Boot.blocks`, `PRODOS`, and
 publishing it. A legacy carrier is refused rather than overwritten; move it
 aside explicitly once if upgrading an existing development tree.
 
+## Third-party code on the disk
+
+Everything above is something the build FETCHES and the release does not
+carry. This section is the opposite list: third-party code that is INSIDE
+the release disk (and so `build/play.po`, which the release disk is grown
+from). There is one entry.
+
+| on the disk | what | bytes | SHA-256 |
+|---|---|---:|---|
+| `/usr/lib/SANE` | Apple's 6502 SANE floating-point engine (`FP6502`), relocated for the process language card at `$E000` | 6144 | `916e4fdd4c63c475159e035a2a0305e1d2d252d0dd8b4fad12b3f37e4d34b035` |
+
+**Origin.** `scripts/sane_stage.py` derives it, deterministically, from
+PLASMA's `sysfiles/FP6502.CODE` (8,704 bytes, SHA-256 `ab8f9d4c62385dd378d4a47373d9a77d31a1291028ae4fccd776220188fd55c7`;
+PLASMA is an input already pinned in `dependencies.lock.json`, commit
+`1b4d711`, in the build tier). That file is byte-for-byte Apple's
+`A2.AFP.CODE` (24-May-84) from Apple's "6502 Assembly Language SANE" product
+(Apple part numbers 680-0273/0274/0275, manual 030-0247, (c) 1984 Apple
+Computer), checked by hash against Apple's SANE disks 2 and 3 as mirrored by
+the Apple II Documentation Project (`learning:01M5DS5HX4SCPTAZJET5W5V4W0`).
+The script refuses any input whose hash is not the locked one and any output
+that is not the pinned image; the relocation is a port of PLASMA's own
+`sane.pla` `fixup()`.
+
+**Terms.** Apple's copyright; the Apple Numerics Manual (2nd ed., Appendix B)
+says the object code was obtainable by writing to Apple Software Licensing,
+a route that no longer exists. NO grant of redistribution was found in
+Apple's documents, in PLASMA's repository (whose MIT licence covers David
+Schmenk's work and cannot license Apple's bytes), or on the preservation
+mirrors. **The operator ruled on 2026-10-21 that SANE ships on the release
+disk anyway** ("Assume there is no risk ... Just Do it."), and renewed it on
+2026-11-08, after the public 1.0 release, for the release disk and for the
+copy of it the browser emulator on the project's Pages site loads. This
+section is the provenance that ruling asked to have recorded; the risk is
+accepted, not absent. Anyone who needs a disk without Apple's bytes removes the file: awk
+and the other users of AWKNUM report `/usr/lib/SANE: cannot open` and exit 3
+(`check-awknum`, part 3).
+
+`make release` records the entry in `MANIFEST.json` under `third_party`
+(path, size, SHA-256, the Apple source and the terms), `make check-release-pack`
+holds the packager to it, and `make check-release-image` requires the built
+release disk to carry exactly that file.
+
 ## Operator-supplied ROMs
 
 Apple and third-party firmware is not redistributed. The bootstrap requires

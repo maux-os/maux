@@ -48,6 +48,7 @@ import arena  # noqa: E402 -- merlin32 -v1 symbol dumps, read fresh per
                # build (see check_sh_budget's low-image/segment split).
 import check_purity  # noqa: E402 -- the writable-text audit
 import check_listings  # noqa: E402 -- no gate rewrites another's listing
+import check_shcensus  # noqa: E402 -- SH-ARGCOPY R7: env-reader census
 import report_volumes  # noqa: E402 -- per-volume capacity REPORT, print-only
                         # (see report_volumes.print_summary() below --
                         # never contributes to this gate's failures)
@@ -154,6 +155,9 @@ KNOWN_DUPLICATES = {
     # 2026-10-18 KFIX5: VR_MNTCK, the /mnt name check: loopseg.s (the
     # play-only low segment) real, procdevs.s clc/rts for the rest.
     'VR_MNTCK',
+    # KBANK: SYS_BSTORE, kbstore.s (play only) real, kbstores.s the
+    # ERR_NOSYS / bare-rts stub for every other manifest.
+    'PRC_BSTORE', 'KBS_INIT', 'KBS_FREEALL',
 }
 
 # Existing violations, recorded rather than hidden. Each entry is test
@@ -270,6 +274,8 @@ LONG_LINE_BASELINE = {
     'inc/*.equ': 0,
     'src/test/*.s': 0,
     'src/test/asm/*.s': 0,
+    'src/awk/*.s': 0,
+    'src/awk/*.equ': 0,
     'src/*.s': 53,
 }
 
@@ -724,6 +730,13 @@ SH_SEG_BUDGET = 7544
 # ring (sh.s ED_HBASE, page-aligned), so the code's wall is the ring's
 # base, not the bank's top. 4,095 stays the no-ring ceiling.
 SH_SEG2_BUDGET = 4061       # SH-ROOM2: measured 4,029 + 32
+# FIFO-1 step 2 (2026-11-05): `test -p` and `test -f` against a FIFO node
+# (testeval.s, +41 B) take segment 2 from 4,054 to 4,095, THE HARD WALL
+# (sh.s `err */SH_SEG2_LIM`), so the soft line goes to the wall: there
+# is no gap left. The low image took the Q5 `>>` fix (+4 B, 25,715 ->
+# 25,719 of 25,720). sh has no room left in either place; the next sh
+# feature needs the SH-CAPACITY split first.
+SH_SEG2_BUDGET = 4095
 # SH-ROOM2 (2026-10-23): the cold bundle that moved low -> segment 2 and
 # the strings that must NOT move with it. Checked by symbol in
 # check_sh_budget; docs/SH-ROOM2-NOTES.md sec 5 has the reason per name.
@@ -842,7 +855,21 @@ SH_LOW_ONLY = ('PFX_MANY_M', 'SETUSAGE_MSG', 'VARNMLONG_MSG',
 # the low image reached it. This tripwire is the only guard, so it is
 # pinned AT the wall. 16 B of room remain; the next low growth must
 # come out of the low image.
-SH_BUDGET = 25720
+# SH-ARGCOPY (2026-11-06): the history ring left the dead copy for the
+# low window's top ($0600-$07FF, docs/SH-ARGCOPY.md), so $6C78 is no
+# longer a wall. The low image's hard wall is ALI_NAMES (the alias
+# table, the next block up in the dead copy; $6E78 at this change, 26,232
+# B from $0800, +512). The ratchet is a FIXED number again (review 1: a
+# budget derived from ALI_NAMES raises itself when the dead-copy bases
+# move a page, so growth passes with them), pinned AT the wall as the
+# old one was: the next low growth past it must come out of the low
+# image. check_sh_budget asserts two things about it, separately:
+# SH_BUDGET <= ALI_NAMES - LOAD_BASE (the wall is exclusive: SH_SEG_LOW
+# may equal ALI_NAMES, not pass it), and ALI_NAMES == SH_ALI_NAMES, so a
+# move of the dead-copy blocks is a dated registration here, not a
+# silent drift.
+SH_BUDGET = 26232
+SH_ALI_NAMES = 0x6E78
 SH_SEG_BUDGET = 7907
 SH_LOAD_BASE = 0x0800                   # inc/mm.procbank.equ
 SH_WINDOW_TOP = 0xBF00                  # the MLI-compat page; sh.s `err`
@@ -854,7 +881,7 @@ def check_sh_budget():
     own tripwire; the whole file is reported alongside them."""
     failures = []
     print()
-    print(f'[check-modules] sh low-image tripwire ({SH_BUDGET}B) + '
+    print(f'[check-modules] sh low-image tripwire (wall ALI_NAMES) + '
           f'segment tripwire ({SH_SEG_BUDGET}B), docs/SH-SUBSET.md 7.6')
     # SH-ROOM (review M): check-modules is STATIC (Makefile, "The
     # kernel .SYSTEM image-size ratchet": it must not need built
@@ -892,6 +919,23 @@ def check_sh_budget():
             f'measuring nothing.')
         return failures
     low = syms['SH_SEG_LOW'] - SH_LOAD_BASE
+    if 'ALI_NAMES' not in syms:
+        failures.append('src/bin/sh.s no longer defines ALI_NAMES, the '
+                        'low image\'s wall (SH-ARGCOPY)')
+        return failures
+    if SH_BUDGET > syms['ALI_NAMES'] - SH_LOAD_BASE:
+        failures.append(
+            f'SH_BUDGET {SH_BUDGET} is past the low image\'s wall: '
+            f'ALI_NAMES ${syms["ALI_NAMES"]:04X} - ${SH_LOAD_BASE:04X} = '
+            f'{syms["ALI_NAMES"] - SH_LOAD_BASE}B')
+    if syms['ALI_NAMES'] != SH_ALI_NAMES:
+        failures.append(
+            f'ALI_NAMES is ${syms["ALI_NAMES"]:04X}, not the registered '
+            f'${SH_ALI_NAMES:04X}: moving the dead-copy blocks moves the '
+            f'low image\'s wall, which is a registration in '
+            f'scripts/check_modules.py (SH_ALI_NAMES with SH_BUDGET and a '
+            f'reason), not a drift the derived numbers absorb '
+            f'(SH-ARGCOPY review 1)')
     seg = syms['SH_SEG_END'] - syms['SH_SEG_BEG']
     seg2 = syms['SH_SEG2_END'] - syms['SH_SEG2_BEG']
     # SH-ROOM (R3): both walls are EXPLICIT symbols now, independent of
@@ -934,7 +978,6 @@ def check_sh_budget():
                  'TOKPTR', 'HD_BODY', 'HDLINEBUF', 'RAWLINE', 'EXPBUF',
                  'OPBUF', 'RDBUF', 'RL_BUF', 'SH_PATHSRC',
                  'TOKOFF', 'PRETOK',
-                 'ED_HRING',
                  'ALI_NAMES', 'ALI_VALS', 'ALI_END'):
         if cell not in syms or not (
                 syms['SH_SEG_LOW'] <= syms[cell] < syms['SH_FILE_END']):
@@ -943,39 +986,38 @@ def check_sh_budget():
                 f'segments\' low copy ${syms["SH_SEG_LOW"]:04X}-'
                 f'${syms["SH_FILE_END"] - 1:04X}: the low image outgrew '
                 f'the literal address sh.s gives it (or the cell moved).')
-    # SH-ROOM2 step 3 (C-H3): the history ring lives in the dead copy,
-    # directly below the alias table. Its old owner pin (SH_SEG2_LIM <=
-    # ED_HRING) is gone with the move, so nothing else says the ring
-    # sits where SEG_INIT has already read, nor that it stays clear of
-    # the table above it: assert both ends here, as symbols.
+    # SH-ARGCOPY: the history ring is the TOP OF THE LOW WINDOW, not the
+    # dead copy any more (SH-ROOM2 had put it directly below the alias
+    # table). It sits on the environment's strings, which ENV_IMPORT has
+    # consumed, so its range is pinned exactly: $0600-$07FF, ending where
+    # the image loads, and 512 B (eight entries of up to 128 B hold three
+    # full lines; check-shedit histcap). The dead-copy roster above no
+    # longer lists it; the next two pins make sure it never drifts back
+    # into the dead copy or up into the image.
     if 'ED_HRING' in syms and 'ED_HSIZE' in syms:
         ring, rend = syms['ED_HRING'], syms['ED_HRING'] + syms['ED_HSIZE']
-        if ring < syms['SH_SEG_LOW']:
+        if ring != 0x0600:
             failures.append(
-                f'ED_HRING (${ring:04X}) is below SH_SEG_LOW '
-                f'(${syms["SH_SEG_LOW"]:04X}): the ring would sit on live '
-                f'low-image code, not in the segments\' dead copy')
-        # SH-ROOM2 (review L1): the size and the exact endpoint,
-        # not just "no later than": a ring that shrank (ED_HSIZE $0100)
-        # still ended at or before ALI_NAMES and stayed green.
+                f'ED_HRING is ${ring:04X}, not $0600: the ring owns the '
+                f'top of the low window and the argv-end check '
+                f'(shlex.s :notty) is written against that address')
         if syms['ED_HSIZE'] != 0x200:
             failures.append(
                 f'ED_HSIZE is ${syms["ED_HSIZE"]:04X}, not $0200: the '
                 f'history ring is 512 B by design (eight entries of up '
                 f'to 128 B hold three full lines; check-shedit histcap)')
-        if rend > syms['ALI_NAMES']:
+        if rend != SH_LOAD_BASE:
             failures.append(
-                f'the history ring ends at ${rend:04X}, past ALI_NAMES '
-                f'(${syms["ALI_NAMES"]:04X}): it overlaps the alias table')
-        elif rend != syms['ALI_NAMES']:
-            failures.append(
-                f'the history ring ends at ${rend:04X}, short of '
-                f'ALI_NAMES (${syms["ALI_NAMES"]:04X}): ED_HRING + '
-                f'ED_HSIZE must equal ALI_NAMES exactly')
-        if rend > syms['SH_FILE_END']:
-            failures.append(
-                f'the history ring ends at ${rend:04X}, past the file end '
-                f'(${syms["SH_FILE_END"]:04X}): it overlaps the arena')
+                f'the history ring ends at ${rend:04X}, not at '
+                f'LOAD_BASE (${SH_LOAD_BASE:04X}): ED_HRING + ED_HSIZE '
+                f'must be $0800 exactly (past it is the image, short of '
+                f'it leaves unowned window bytes)')
+    else:
+        failures.append('src/bin/sh.s no longer defines ED_HRING/ED_HSIZE')
+    if 'ED_HOFF' not in syms:
+        failures.append('src/bin/sh.s no longer defines ED_HOFF, the '
+                        'cell that disables history when argv overlaps '
+                        'the ring')
     # SH-ROOM2 step 2b/4: where the cold bundle lives, and which strings
     # stay below $D000. Code moved into a segment keeps a plain `jsr`
     # from the low image, but anything a SYSCALL receives is refused by
@@ -2173,6 +2215,7 @@ def main():
     # placed after the image builds, with real prerequisites.
     # (T2 adversarial review, 2026-08-23.)
     failures += check_sh_budget()
+    failures += check_shcensus.run_all()
     failures += check_equ_forward_refs()
     failures += check_unit_equ_forward_refs()
     failures += check_manifest_lists()

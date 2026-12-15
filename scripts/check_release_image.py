@@ -125,6 +125,31 @@ def main() -> int:
     play1, first = build("UTC0")
     play2, second = build("HST10")
     validate_image(IMAGE)
+    # -- the third-party code the manifest declares is really on the disk
+    # (build_release.THIRD_PARTY; docs/DEPENDENCIES.md): /usr/lib/SANE,
+    # byte-for-byte the pinned image.
+    from build_release import THIRD_PARTY
+    with TemporaryDirectory(prefix="maux-release-sane-") as scratch:
+        probe = Path(scratch) / "full.po"
+        probe.write_bytes(first)
+        sys_path_a2til = os.path.expanduser(os.environ.get("A2TIL", "~/src/a2til"))
+        import sys
+        sys.path.insert(0, sys_path_a2til)
+        from a2til import prodos
+        import vpath  # noqa: F401
+        vol = prodos.mount(str(probe), replace=True, readonly=True)
+        try:
+            for entry in THIRD_PARTY:
+                data = prodos.read("/mnt/%s%s" % (vol, entry["path"].upper()))
+                if (hashlib.sha256(data).hexdigest() != entry["sha256"]
+                        or len(data) != entry["bytes"]):
+                    raise SystemExit("[check-release-image] FAIL: the release "
+                                     f"disk's {entry['path']} is not the "
+                                     "declared third-party image")
+        finally:
+            prodos.unmount(vol)
+    print("[check-release-image] third-party code declared in the manifest "
+          "is on the disk byte-for-byte: " + ", ".join(e["path"] for e in THIRD_PARTY))
     # Exercise the packager's size/header refusals without tagging or writing
     # a release bundle. Do not mutate the user's built image.
     with TemporaryDirectory(prefix="maux-release-image-") as scratch:

@@ -56,6 +56,7 @@ import os
 import shutil
 import subprocess
 import sys
+import hashlib
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -72,9 +73,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DISK = os.path.join(ROOT, 'build', 'play.po')
 SUBDIR = '/mnt/MAUX/PXSD'
 HOST_SED = os.environ.get('HOST_SED', 'sed')
+#: Keyed on THIS checkout's path, as check_posixutil.py's is: a fixed
+#: /tmp/maux-posixsed/grp_N.po was shared by every worktree on the
+#: machine, so two trees sweeping on one box read each other's output
+#: (learning:01M4DJW1APCG2SEQM16SH3MM4E; SWEEP-PLAYSPLIT). The variable
+#: still overrides.
 SCRATCH = os.environ.get(
     'POSIXSED_SCRATCH',
-    os.path.join(tempfile.gettempdir(), 'maux-posixsed'))
+    os.path.join(tempfile.gettempdir(),
+                 'maux-posixsed-' + hashlib.sha1(
+                     ROOT.encode('utf-8')).hexdigest()[:10]))
 BATCH = 12
 #: Scratch images this run made, by name (scratchclean.py).
 MADE = []

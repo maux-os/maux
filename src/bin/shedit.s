@@ -50,10 +50,11 @@ ED_ONE      equ   $B1    ;bare high-bit immediates)
 
 *---------------------------------------------------------------
 * ED_INIT -- START, once: SH_EDIT, and an empty history (the
-* ring is dead-copy storage, sh.s: the segments' source bytes on
-* a cold spawn, the last run's on a warm respawn, so it is
-* established here, not assumed: ED_HN/ED_HUSED say what is
-* in it and nothing reads the ring before ED_HN does).
+* ring is the low window's top, $0600-$07FF, sh.s: the kernel's
+* environment strings on a cold spawn, the last run's ring on a
+* warm respawn, so it is established here, not assumed:
+* ED_HN/ED_HUSED say what is in it and nothing reads the ring
+* before ED_HN does; START has set ED_HOFF just before).
 *---------------------------------------------------------------
 ED_INIT     stz   SH_EDIT
             stz   ED_HN

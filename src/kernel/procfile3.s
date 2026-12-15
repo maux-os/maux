@@ -448,7 +448,11 @@ PRC_OPEN
             bcc   :notpark       ;parked: refuse as ProDOS
             txa                  ;would ($50) -- IB1/IB2 --
             beq   :busy          ;unless the open can SHARE it:
-            stx   PRC_ROX        ;every peer has read intent, or
+            lda   OFT_FFLG,x     ;FIFO-1 3.1: an open node is
+            lsr   a              ;JOINED, no ProDOS call
+            bcc   :regular
+            jmp   FIFO_JOIN
+:regular    stx   PRC_ROX        ;every peer has read intent, or
             jsr   PRC_ADMIT      ;one does not, or they all
             bcs   :busy          ;append (OPEN-RW-2, OAPPEND-1:
             ldx   PRC_ROX        ;procfile4.s counts EVERY
@@ -503,7 +507,12 @@ PRC_OPEN
             pla
             jsr   PRC_FAIL_A
             rts
-:openok     lda   PRC_PARM+MLI_OPEN_REF
+:openok     jsr   FIFO_DETECT       ;FIFO-1 3.1: A=1 a node
+            bcc   :detok
+            rts
+:detok      beq   :isfile1
+            jmp   FIFO_FIRST
+:isfile1    lda   PRC_PARM+MLI_OPEN_REF
             sta   P_TMP                 ;raw ProDOS refnum
             jsr   PALOBJ_FILE
             bcc   :objok
@@ -518,7 +527,7 @@ PRC_OPEN
             sta   OFT_PIPE,x
             jsr   PRC_OFT_SETP     ;save the reopen path
             jsr   LZ_ARM           ;read keeps the tag
-            jsr   PRC_FND_FR_FD
+PRC_OPEN_FD jsr   PRC_FND_FR_FD
             bcc   :fdok
             lda   P_OBJ
             sta   P_OBJ
@@ -531,6 +540,11 @@ PRC_OPEN
             lda   K_CURPID
             sta   P_PID
             jsr   PRC_SET_FDOBJ
+            ldx   P_OBJ            ;FIFO-1: a node entry may
+            lda   OFT_TYPE,x       ;bind NOW (declared intent)
+            cmp   #OFT_FIFO
+            bne   PRDOP_RETFD
+            jmp   FIFO_OB
             ;-- ROOT-CAUSE FIX (sh.s round): only the ref_num
             ;RESULT
             ;-- field (offset MLI_OPEN_REF) goes back to the
@@ -831,7 +845,13 @@ PRC_GETEOF
             beq   :isfile
             cmp   #OFT_BLK
             beq   :isblk
-            lda   #ERR_INVAL
+            cmp   #OFT_FIFO        ;FIFO-1: a node's EOF is 0
+            bne   :inval           ;(find -size), bound or not
+            stz   PML_GTF_PARMS+MLI_EOFLO
+            stz   PML_GTF_PARMS+MLI_EOFHI
+            stz   PML_GTF_PARMS+MLI_EOFBANK
+            bra   :geok
+:inval      lda   #ERR_INVAL
             jsr   PRC_FAIL_A
             rts
 :isblk      jsr   PRC_BLK_GE_G
@@ -910,9 +930,20 @@ PRC_SETEOF
             lda   OFT_TYPE,x
             cmp   #OFT_FILE
             beq   :isfile
-            lda   #ERR_INVAL
+*-- A WRITABLE PIPE END is a no-op success, as a device is above
+*-- (liba CREAT SET_EOFs every fd it opens): queued data is NOT
+*-- discarded. The read end stays ERR_INVAL.
+            cmp   #OFT_PIPE_W
+            beq   :seok
+            cmp   #OFT_FIFO        ;FIFO-1 3.3: an unbound node
+            bne   :einval          ;binds as a WRITE end, ok
+            lda   #OFT_PIPE_W
+            jsr   FIFO_BIND
+            bcs   :serts
+:seok       jmp   PRC_RET_OK0
+:einval     lda   #ERR_INVAL
             jsr   PRC_FAIL_A
-            rts
+:serts      rts
 :isfile     jsr   LZ_DIRTY         ;first write: drop the tag
             jsr   PRC_OFT_REFW
             bcc   :resid
@@ -962,7 +993,16 @@ PRC_SETFI
 :parmsok    jsr   PCPY_MLI_PATH
             bcc   :pathok
             rts
-:pathok
+:pathok     jsr   PRC_FILE_FIND    ;FIFO-1 3.2: entries cache
+            bcc   :nonode          ;the node's access bits and
+            txa                    ;a join trusts the path, so
+            beq   :nonode          ;a live node is refused $50
+            lda   OFT_FFLG,x
+            lsr   a
+            bcc   :nonode
+            lda   #MLIE_FILOPEN
+            jmp   PRC_FAIL_A
+:nonode
 * -- aux_type is the load base a retained bank was tagged with,
 * -- and chtyp keeps the mtime: the tag must go (lazyfree.s).
             jsr   LZ_INVAL_PB

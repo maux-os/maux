@@ -441,6 +441,8 @@ PRC_REAP_ONE
             stz   K_PAR_SHD,x            ;the bracket). Never a
                                          ;child's cell: orphans
                                          ;keep theirs
+            lda   PRC_CHILD_PID          ;KBANK: its store banks
+            jsr   KBS_FREEALL            ;go back with its own
             lda   PRC_CHLD_BANK
             jsr   PRC_FREE_BANK
             rts

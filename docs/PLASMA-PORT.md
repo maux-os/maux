@@ -15,8 +15,8 @@ language one notch above assembly, riding a tiny threaded-code VM
 because the machine was too small for a native compiler -- and maux is
 an early-Unix recreation. So this port gives maux its B: the layer
 where the userland stops being all hand-cut 6502, and the enabler for
-tools that are insane in assembly (a lex, eventually an awk, a better
-`as`). Commons: `learning:01M1XVKAY4N8QCVHTXH9N40N42` (the architect
+tools that are insane in assembly (a lex, an awk -- shipped 2026-11 -- a
+better `as`). Commons: `learning:01M1XVKAY4N8QCVHTXH9N40N42` (the architect
 read, with its dated correction) and `learning:01M1DKF0XYWX70VJ7WT8C41P1T`.
 
 This is the NATIVE route -- PLASMA as a first-class maux program,
@@ -195,8 +195,8 @@ boundary is deferred during consolidation.
    exactly `$1000` low, so loadmod jumps `$1000` short into rt's own
    data and spins silently. Fixed by a build-time `sed` on a SCRATCH
    copy of the sibling checkout (`build/plasmasrc/`), never the
-   checkout itself. Now: the better `as`, the lex, the awk -- written
-   in PLASMA, profiled by sampling IP at `$F2` (a PLASMA-aware profile,
+   checkout itself. Since: the better `as`, the lex, and the awk (shipped 2026-11) --
+   written in PLASMA, profiled by sampling IP at `$F2` (a PLASMA-aware profile,
    not PC), hot loops dropped to native.
 
 ## Cooked binaries: `plascut` (2026-09-13, docs/PLASCUT.md)

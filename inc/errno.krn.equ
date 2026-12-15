@@ -56,6 +56,10 @@ ERR_AGAIN         equ   $E4   ;resource temporarily unavailable
                               ;the verdict for itself rather
                               ;than changing the shared
                               ;allocator's answer under spawn
+ERR_NXIO          equ   $EC   ;no such device or address -- an
+                              ;OPEN_AP_ND of a FIFO with no
+                              ;reader (FIFO-1 3.3). $EB is
+                              ;ERR_NOEXEC (errno.spawn.equ)
 ERR_PIPE          equ   $E5   ;broken pipe -- write() to a pipe
                               ;with no reader
 

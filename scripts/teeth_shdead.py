@@ -89,9 +89,10 @@ SPECS = [
   LX, [(CALL, "            lda   ALI_NAMES\n            eor   #$FF\n"
               "            sta   ALI_NAMES\n" + CALL)],
   ['shwarm:already written when SEG_INIT'], 'red'),
+ # SH-ARGCOPY: the ring left the dead copy (it is the low window's top,
+ # an equate), so D4/D4n lose their second edit (`dum $6C78` is gone)
  ('D4 SH-ROOM: the alias block OUTSIDE the dead copy (below SH_SEG_LOW)',
-  SH, [("            dum   $6E78\n", "            dum   $6700\n"),
-       ("            dum   $6C78\n", "            dum   $64F8\n")],
+  SH, [("            dum   $6E78\n", "            dum   $6700\n")],
   ['modules:is not inside the segments'], 'red'),
  ('F1 SH-ROOM: ALI_FIND takes an empty name for a free slot again',
   'src/bin/shsgali.s', [("ALI_FIND    lda   (PTR0)\n            bne   :nz\n            sec\n            rts\n:nz         stz   ALIDX\n",
@@ -122,27 +123,33 @@ SPECS = [
   'scripts/build_shwarm_image.py',
   [("    f'SH < /mnt/{CARRIER_VOL}/SUB3',\n", "")], ['shwarm'], 'red'),
  ('D4n SH-ROOM: D4 again with NO built sh.bin (check-modules is static)',
-  SH, [("            dum   $6E78\n", "            dum   $6700\n"),
-       ("            dum   $6C78\n", "            dum   $64F8\n")],
+  SH, [("            dum   $6E78\n", "            dum   $6700\n")],
   ['modules_nobin:is not inside the segments'], 'red'),
  ('L1 SH-ROOM2 [static] SH_SEG2_LIM moved off the bank boundary',
   SH, [("SH_SEG2_LIM equ   PRC_LC_COMMON\n",
         "SH_SEG2_LIM equ   PRC_LC_COMMON+$100\n")],
   ['modules_nobin:SH_SEG2_LIM is'], 'red'),
- # ---- SH-ROOM2 step 3 (C-H3): the history ring in the dead copy ----
- ('D5 SH-ROOM2: ONLY the ring outside the dead copy (below SH_SEG_LOW)',
-  SH, [("            dum   $6C78\n", "            dum   $6700\n")],
+ # ---- SH-ROOM2 step 3 (C-H3), REPLACED by SH-ARGCOPY: the ring is the
+ # ---- low window's top ($0600), no longer in the dead copy. Each old
+ # ---- tooth is replaced, not dropped: D5/D5n pin the ring's address
+ # ---- (it moved to $0700, over the image head), D6 is the new wall
+ # ---- (the low image grown past ALI_NAMES), D1c complements a byte of
+ # ---- the copy the ring's slot used to guard.
+ ('D5 SH-ARGCOPY: the ring off $0600 (over the image head): address pin',
+  SH, [("ED_HRING    equ   $0600\n", "ED_HRING    equ   $0700\n")],
   ['modules:ED_HRING'], 'red'),
- ('D5n SH-ROOM2: D5 again with NO built sh.bin',
-  SH, [("            dum   $6C78\n", "            dum   $6700\n")],
+ ('D5n SH-ARGCOPY: D5 again with NO built sh.bin',
+  SH, [("ED_HRING    equ   $0600\n", "ED_HRING    equ   $0700\n")],
   ['modules_nobin:ED_HRING'], 'red'),
- ('D6 SH-ROOM2 [static]: the ring overlaps the alias table (err gone)',
-  SH, [("            dum   $6C78\n", "            dum   $6D78\n"),
-       ("            err   */ALI_NAMESP1\n", "")],
-  ['modules_nobin:overlaps the alias table'], 'red'),
- ('D1c SH-ROOM2: a complement write to the RING before SEG_INIT reads it',
-  LX, [(CALL, "            lda   ED_HRING\n            eor   #$FF\n"
-              "            sta   ED_HRING\n" + CALL)],
+ ('D6 SH-ARGCOPY: the low image grown past its wall, ALI_NAMES',
+  SH, [("            put   ../../inc/mm.hw.equ\n            put   shsegi.s\n",
+        "            ds    520\n            put   ../../inc/mm.hw.equ\n"
+        "            put   shsegi.s\n")],
+  ['modules_nobin:tripwire'], 'red'),
+ ('D1c SH-ARGCOPY: a complement write to the copy\'s last byte before '
+  'SEG_INIT reads it',
+  LX, [(CALL, "            lda   SH_FILE_END-1\n            eor   #$FF\n"
+              "            sta   SH_FILE_END-1\n" + CALL)],
   ['shwarm:already written when SEG_INIT'], 'red'),
  ('H2 SH-ROOM2: the ring is 256 B (ED_HSIZE $0100): size pin + histcap',
   SH, [("ED_HSIZE    equ   $0200\n", "ED_HSIZE    equ   $0100\n")],

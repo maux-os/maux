@@ -89,6 +89,7 @@ EQU_FLAT = {
     'inc/mm.kbss0.equ': 'KBSSHEQU',
     'inc/mm.kbss.equ': 'KBSSEQU',
     'inc/mm.lseg.equ': 'LSEGEQU',      # docs/LOOP-S1.md
+    'inc/mm.bseg.equ': 'BSEGEQU',      # docs/KSPACE3.md
     'inc/sc.devfd.equ': 'SDFDEQU',
     'inc/errno.krn.equ': 'EKRNEQU',
     'inc/bankcopy.equ': 'BCPYEQU',
@@ -114,6 +115,7 @@ EQU_FLAT = {
     # inc/*.equ as legitimate globals; see gen_rel_module.py's
     # EQU_ORDER comment).
     'inc/byeres.equ': 'BYEREQU',
+    'inc/egrep.equ': 'EGREQU',
 }
 assert set(EQU_FLAT) >= set(EQU_ORDER), 'EQU_ORDER grew; extend EQU_FLAT'
 assert len(set(EQU_FLAT.values())) == len(EQU_FLAT), 'flat-name collision'
@@ -129,6 +131,7 @@ KERNEL_FLAT = {
     'bankcopy': 'KBCPY',      'bankprobe': 'KBPRB',
     'entry': 'KENTRY',        'entry2': 'KENTRY2',
     'ffpage': 'KFFPG',        'kdisp': 'KDISP',
+    'ffstamp': 'KFFSTP',
     'lazyfree': 'KLAZY',      'mli': 'KMLI',
     'mouse': 'KMOUSE',        'process': 'KPROC',
     'procfd': 'KPFD',         'procfd2': 'KPFD2',
@@ -188,6 +191,9 @@ KERNEL_FLAT = {
     # `do ]KSEG_WANT`. The nas-librel image stages every kernel
     # module flat regardless of which one a given manifest puts.
     'procdev': 'PROCDEV',    'procdevs': 'PROCDEVS',
+    # KBANK (docs/KBANK.md, KSPACE3 sec 5): kbstore.s real (play),
+    # kbstores.s stub (every other manifest).
+    'kbstore': 'KBSTORE',    'kbstores': 'KBSTORES',
     # KFIX5: the builtin-image spawn twins (spawnbl.s real, spawnpl.s
     # plain), module choice as procdev.s / procdevs.s above.
     'spawnbl': 'SPAWNBL',    'spawnpl': 'SPAWNPL',

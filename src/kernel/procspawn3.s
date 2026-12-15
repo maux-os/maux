@@ -65,19 +65,17 @@ PRC_LD_FL_IMG
 *--
 *-- Placed BEFORE PRC_ALLC_IBF deliberately: a failure here has
 *-- nothing to unwind.
-:cold       lda   #<PRC_PATHBUF
+:cold       stz   PRC_NODEF
+            lda   #<PRC_PATHBUF
             sta   PML_GFI_PARMS+MLI_PATHLO
             lda   #>PRC_PATHBUF
             sta   PML_GFI_PARMS+MLI_PATHHI
             jsr   PMLI_GFI_CALL
-            beq   :gfiok
-*-- cannot read the metadata: let the OPEN below report the real
-*-- error, and load at the floor as every image did before L3b
-            lda   #<LOAD_BASE
-            sta   PRC_LOADADR
-            lda   #>LOAD_BASE
-            sta   PRC_LOADADR+1
-            bra   :basedone
+*-- FIFO-1 3.6 FAIL CLOSED: this used to carry on to the OPEN
+*-- "to report the real error"; on a node that found EOF 0 and
+*-- ended in ERR_NOEXEC, which makes sh run SHEB_FIX, whose
+*-- READ would bind a reader. The GFI error IS the error.
+            bne   :failA
 :gfiok      lda   PML_GFI_PARMS+MLI_GFI_ACC+1 ;file_type: BIN or
             inc   a                     ;SYS only ($06 -> 7,
             beq   :ftok                 ;$FF -> 0); inspection,
@@ -95,8 +93,11 @@ PRC_LD_FL_IMG
             lda   #1
             sta   K_BC_ERR
             rts
-:noexec     lda   #ERR_NOEXEC
-            bra   :failA
+:noexec     jsr   PRC_ISNODE        ;FIFO-1 3.6: the signature
+            lda   #ERR_NOEXEC       ;alone is not a node: open
+            bcc   :failA            ;it to learn the EOF
+            sta   PRC_NODEF
+            bra   :basedone
 :basedone   jsr   PRC_ALLC_IBF
             bcc   :bufok
             lda   #1
@@ -155,7 +156,14 @@ PRC_LD_FL_IMG
             sta   PRC_REMAIN+1
             sta   PRC_IMAGE_LEN+1
             ora   PRC_REMAIN
-            bne   :sized
+            bne   :data
+            lda   #ERR_NOEXEC
+            ldx   PRC_NODEF         ;FIFO-1: EMPTY + signature =
+            beq   :readerr          ;a node: the access err, so
+            lda   #MLIE_ACCESS      ;sh skips SHEB_FIX's READ
+            bra   :readerr
+:data       lda   PRC_NODEF         ;signature + data: just a
+            beq   :sized            ;non-executable file
             lda   #ERR_NOEXEC
             bra   :readerr
 :sized      lda   PRC_LOADADR
@@ -197,10 +205,7 @@ PRC_LD_FL_IMG
             jmp   :done
 :readerr
             pha
-            lda   PML_OPN_PARMS+MLI_OPEN_REF
-            jsr   PCLS_RAWREF_A
-            lda   PRC_IOBUF_ID
-            jsr   PRC_FR_IBF_A
+            jsr   :cls
             pla
             jsr   PRC_FAIL_A
             lda   #1
@@ -233,10 +238,7 @@ PRC_LD_FL_IMG
             jsr   BankCopy
             lda   K_BC_ERR
             beq   :copied
-            lda   PML_OPN_PARMS+MLI_OPEN_REF
-            jsr   PCLS_RAWREF_A
-            lda   PRC_IOBUF_ID
-            jsr   PRC_FR_IBF_A
+            jsr   :cls
             rts
 :copied
 * -- NO SECOND COPY. The sec 2-5 cache staged every chunk a
@@ -247,10 +249,7 @@ PRC_LD_FL_IMG
             jsr   PADV_FL_PTRS
             jmp   :rdloop
 
-:done       lda   PML_OPN_PARMS+MLI_OPEN_REF
-            jsr   PCLS_RAWREF_A
-            lda   PRC_IOBUF_ID
-            jsr   PRC_FR_IBF_A
+:done       jsr   :cls
 * -- tags the child's bank with this program ONLY on this normal
 * -- completion path -- every error exit above `rts`s directly,
 * -- so a partial load can never leave a tag behind
@@ -259,6 +258,17 @@ PRC_LD_FL_IMG
             jmp   PRC_ZERO_PG            ;sec 21's page, and its
                                          ;`stz K_BC_ERR` is this
                                          ;path's success return
+
+* -- ONE close-then-free tail for all three loader exits. A
+* -- failed raw CLOSE means ProDOS may still own the page: it
+* -- is QUARANTINED (K_QUAR_CNT), never re-lent.
+:cls        lda   PML_OPN_PARMS+MLI_OPEN_REF
+            jsr   PCLS_RAWREF_A
+            bcs   :quar
+            lda   PRC_IOBUF_ID
+            jmp   PRC_FR_IBF_A
+:quar       inc   K_QUAR_CNT
+            rts
 
 *-- THE BANK NUMBER TRAVELS IN X, NOT IN P_BANK, and that is a
 *-- FIX (2026-08-27) rather than a style choice. P_BANK is ZERO
@@ -277,17 +287,9 @@ PRC_LD_FL_IMG
 PRC_STMP_BANK
             sta   P_BANK
             tax
-            sta   BANKSEL
-            lda   LCBANK2_RAM
-            lda   LCBANK2_RAM
+            jsr   FFP_FILL_BK
             sta   ALTZPAUX
-            ldy   #0
-:cp         lda   FFP_SYSC_ENT,y
-            sta   $FF00,y
-            iny
-            bne   :cp
-            txa
-            sta   BANK_ID
+            stx   BANK_ID
             sta   ALTZPMAIN
             rts
 

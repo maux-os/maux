@@ -84,22 +84,36 @@ RDLCBNK2       equ   $C011        ;READ-only: bit 7 = the
                                   ;NOT -- docs/LANGUAGE-CARD.md
 RDLCRAM        equ   $C012        ;READ-only: bit 7 = LC RAM is
                                   ;read-enabled (not ROM)
+*-- LCNAMES (SH-DEFECTS-2026-10-20 item 10): BANK NUMBERS in the
+*-- eight LCBANK1_*/LCBANK2_* names below are INVERTED against
+*-- Apple's. Apple: the $C080-$C083 group is LC BANK 2 and the
+*-- $C088-$C08B group is BANK 1 (RDLCBNK2 bit 7 = 1 <=> the
+*-- $C080 group is live; the ProDOS TRM, the //e TRM, MAME and
+*-- verilogapple all agree). Here LCBANK1_* = $C080 group =
+*-- Apple's bank 2, and LCBANK2_* = $C088 group = Apple's
+*-- bank 1. The ADDRESSES are right and every consumer uses
+*-- them correctly; the names were never swapped because 53
+*-- files and three gates (check_lc, check_modules, check_kseg)
+*-- key on them. Reason from the ADDRESS and from RDLCBNK2
+*-- bit 7, never from the digit. proshimpg.s trusted the digit
+*-- and returned its tenant the wrong group (fixed, LCNAMES).
 LCBANK1_STORE  equ   $C080        ;LC: read RAM, write-protect,
-                                  ;bank 1
+                                  ;$C080 group = Apple bank 2
 LCBANK1_RW     equ   $C081        ;LC: read ROM, write-enable,
-                                  ;bank 1
+                                  ;$C080 group = Apple bank 2
 LCBANK1_ROM    equ   $C082        ;LC: read ROM, write-protect,
-                                  ;bank 1
+                                  ;$C080 group = Apple bank 2
 LCBANK1_RAM    equ   $C083        ;LC: read RAM, write-enable,
-                                  ;bank 1
+                                  ;$C080 group = Apple bank 2
 LCBANK2_STORE  equ   $C088        ;LC: read RAM, write-protect,
-                                  ;bank 2
+                                  ;$C088 group = Apple bank 1
 LCBANK2_RW     equ   $C089        ;LC: read ROM, write-enable,
-                                  ;bank 2
+                                  ;$C088 group = Apple bank 1
 LCBANK2_ROM    equ   $C08A        ;LC: read ROM, write-protect,
-                                  ;bank 2
+                                  ;$C088 group = Apple bank 1
 LCBANK2_RAM    equ   $C08B        ;LC: read RAM, write-enable,
-                                  ;bank 2 -- STEADY STATE
+                                  ;$C088 group = Apple bank 1
+                                  ;-- STEADY STATE
 *-- THE RULE (2026-09-20, docs/LANGUAGE-CARD.md, gate
 *-- check-lc): $C083 and $C08B are the ONLY two of these
 *-- sixteen addresses any maux code may touch. Both select
@@ -167,3 +181,9 @@ DSK2_LC_HI  equ   $D6          ;DEVADR hi byte, exclusive upper
 * -- KSEG_ORG: cold segment base, LC bank 2 $D400-$DFFF -- docs/
 * -- KSEG.md "Cells and equates".
 KSEG_ORG    equ   $D400
+* -- K_HALT_KSEG: K_HALT_MARK reason byte ('K') for a segment
+* -- load that failed or came up short. HERE since KSPACE3:
+* -- procdev.s (KSEG/LSEG) and playtestb.s (BSEG loader) both
+* -- name it, and a cross-module EQUATE cannot be exported under
+* -- REL (check-nas-librel).
+K_HALT_KSEG equ   $4B

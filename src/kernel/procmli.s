@@ -307,20 +307,30 @@ PRC_READ
             beq   :isfile
             cmp   #OFT_BLK
             beq   :isblk
+            cmp   #OFT_FIFO
+            beq   :isfifo
             lda   #ERR_INVAL
             jsr   PRC_FAIL_A
             rts
 :isblk      jsr   PRC_BLK_RD_G
             rts
 :isfile     jmp   PRC_FILE_READ
+:isfifo     lda   #OFT_PIPE_R      ;FIFO-1: 1st READ binds
+            jsr   FIFO_BIND    ;(X = the entry on return)
+            bcc   :ispipe
+            rts
 :ispipe     lda   OFT_PIPE,x
             sta   P_PIPE
             lda   PRC_PARM+MLI_REQLO
             ora   PRC_PARM+MLI_REQHI
-            bne   :want
-            stz   PRC_PARM+MLI_TRANSLO
+            bne   :wait            ;a zero request returns 0 at
+            stz   PRC_PARM+MLI_TRANSLO   ;once, before any wait
             stz   PRC_PARM+MLI_TRANSHI
             jsr   PCPO_MLIPARM
+            rts
+:wait       lda   #PIPE_RD_CHAN    ;a named end waits
+            jsr   PRC_NMWAIT
+            bcc   :want
             rts
 :want       ldx   P_PIPE
             lda   PIPE_BYTES,x

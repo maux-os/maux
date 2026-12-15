@@ -1,0 +1,14 @@
+python 3.14.6
+syntax table cases: 130
+relocation/nesting rows (bool cases): 34104
+fuzz patterns 1500 (accepted 1118); patterns with a (ordinal,pos)/different-marks witness: 69
+memo-mode runs checked against compile-time bounds: 2964; worst observed/bound: records 0.996 steps 0.6599
+teeth (mutants that must go red / checks that must hold): 10
+boundary loop_ordinals largest accepted k=127 need=10698 steps<=781824 prog=3807 nmemo=254 rec=514 | first refused k=128 (pattern too complex (too many alternatives))
+boundary opt_arena     largest accepted k=4 need=23626 steps<=817920 prog=118 nmemo=18 rec=4610 | first refused k=5 (pattern too complex (stack bound exceeds the arena))
+boundary runs_steps    largest accepted k=167 need=6189 steps<=16738176 prog=671 nmemo=167 rec=169 | first refused k=168 (pattern too complex (step bound))
+boundary words_prog    largest accepted k=256 need=8175 steps<=915712 prog=3834 nmemo=255 rec=3 | first refused k=257 (pattern too complex (too many alternatives))
+vectors: 57 (fresh)
+resource refusals (ref only, by design): 5 of 1123 accepted-by-oracle fuzz patterns
+python re cross-check: attempted 67644, completed 67644, timed out (SKIPPED, never counted as agreement) 0
+GREEN 0

@@ -1,0 +1,751 @@
+//
+// awk4.pla -- the parser: precedence climbing over the oracle's grammar (docs/AWK-NOTES.md
+// sec 14), producing 10-byte nodes in the persistent heap.  One recursive expression function
+// (expr1) keeps the call depth per nesting level at two, because every PLASMA call costs four
+// bytes of the 6502 stack.
+//
+//   node: type +0, x +1, a +2, b +4, c +6, nx +8
+//
+// Precedence (higher binds tighter): 1 assignment (right), 2 ?: (right), 3 ||, 4 &&,
+// 5 relational ~ !~ in (non-associative), 6 concatenation, 7 + -, 8 * / %, 9 unary ! - +,
+// 10 ^ (right).  Chains of one level (a+b-c, a b c, a && b) are ONE node with an item list,
+// so a long chain is a loop in the evaluator, not recursion.
+//
+def nnew(t, x, a, b, c)#1
+    word n
+
+    n = mal(NODESZ)
+    ^n = t
+    ^(n + 1) = x
+    *(n + 2) = a
+    *(n + 4) = b
+    *(n + 6) = c
+    *(n + 8) = 0
+    return n
+end
+// append node n to the list whose head/tail are in the two cells at h and h+2 (linked by nx)
+def lapp(h, n)#0
+    if *(h + 2)
+        *(*(h + 2) + 8) = n
+    else
+        *h = n
+    fin
+    *(h + 2) = n
+end
+def nest()#0
+    if not stkok(STK_REC)
+        fatal("program too deeply nested")
+    fin
+end
+def optnl()#0
+    while tok == T_NL
+        lex()
+    loop
+end
+def need(t)#0
+    if tok <> t
+        synerr()
+    fin
+    lex()
+end
+def islv(n)#1
+    return ^n == N_VAR or ^n == N_FLD or ^n == N_IDX
+end
+// a constant cell from the number or string in tbuf
+def mkcon(isstr)#1
+    word c
+
+    c = mal(CELLSZ)
+    *(c + 1) = @emptystr
+    if isstr
+        ^c = F_STR | F_CON
+        *(c + 1) = sdup(tbuf)
+    else
+        ^c = F_NUM | F_CON
+        numparse(c + 3, tbuf + 1, ^tbuf)
+    fin
+    return c
+end
+// a bare /re/ (matches $0) is a pattern term; in parentheses it is a value
+def bare(n)#1
+    return ^n == N_MAT and not *(n + 2)
+end
+def pwrap(n)#1
+    if bare(n)
+        return nnew(N_POS, 0, n, 0, 0)
+    fin
+    return n
+end
+// a regular expression literal: the text is in tbuf
+def mkre()#1
+    return nnew(N_RE, 0, recomp(tbuf), 0, 0)
+end
+// the subscript list of name[...] (the [ is consumed): expressions, comma separated,
+// linked through their nx fields
+def subs()#1
+    word h[2], e
+
+    h[0] = 0
+    h[1] = 0
+    repeat
+        e = expr1(0, 0)
+        lapp(@h, e)
+        if tok == ','
+            lex()
+            optnl()
+        else
+            break
+        fin
+    until FALSE
+    need(']')
+    return h[0]
+end
+// a builtin call; the id is bid, the name token is consumed
+def blt(bid)#1
+    word h[2], a, n
+
+    h[0] = 0
+    h[1] = 0
+    n = 0
+    if tok <> '('
+        if bid == B_LENGTH
+            return nnew(N_BLT, bid, 0, 0, 0)
+        fin
+        synerr()
+    fin
+    lex()
+    optnl()
+    if tok == ')'
+        lex()
+        return nnew(N_BLT, bid, 0, 0, 0)
+    fin
+    repeat
+        // a regular expression literal as the regex argument of sub/gsub/match/split
+        if (tok == '/' or tok == T_DIVEQ) and (((bid == B_SUB or bid == B_GSUB) and n == 0) or (bid == B_MATCH and n == 1) or (bid == B_SPLIT and n == 2))
+            lexre(tok == T_DIVEQ)
+            a = mkre()
+            lex()
+        else
+            a = expr1(0, 0)
+        fin
+        lapp(@h, a)
+        n++
+        optnl()
+        if tok == ','
+            lex()
+            optnl()
+        else
+            break
+        fin
+    until FALSE
+    need(')')
+    return nnew(N_BLT, bid, h[0], 0, 0)
+end
+// the operand of $: a primary, possibly negated
+def fldarg()#1
+    word q
+
+    nest()
+    if tok == '-'
+        lex()
+        q = fldarg()
+        return nnew(N_NEG, 0, q, 0, 0)
+    elsif tok == '+'
+        lex()
+        return fldarg()
+    fin
+    return primary()
+end
+def primary()#1
+    word n, e, c, s
+
+    if pend
+        n = pend
+        pend = 0
+        return n
+    fin
+    when tok
+        is T_NUM
+            n = nnew(N_CON, 0, mkcon(0), 0, 0)
+            lex()
+            return n
+        is T_STR
+            n = nnew(N_CON, 0, mkcon(1), 0, 0)
+            lex()
+            return n
+        is '/'
+        is T_DIVEQ
+            lexre(tok == T_DIVEQ)
+            n = mkre()
+            lex()
+            return nnew(N_MAT, 0, 0, n, 0)
+        is '$'
+            lex()
+            e = fldarg()
+            return nnew(N_FLD, 0, e, 0, 0)
+        is T_INC
+        is T_DEC
+            c = tok
+            lex()
+            n = primary()
+            if not islv(n)
+                synerr()
+            fin
+            return nnew(N_INC, (c == T_DEC) ?? 2 :: 0, n, 0, 0)
+        is '('
+            lex()
+            optnl()
+            n = expr1(0, 0)
+            optnl()
+            if tok == ','
+                // (i, j) in array
+                s = n
+                while tok == ','
+                    lex()
+                    optnl()
+                    e = expr1(0, 0)
+                    *(s + 8) = e
+                    s = e
+                    optnl()
+                loop
+                need(')')
+                if tok <> T_IN
+                    synerr()
+                fin
+                lex()
+                if tok <> T_NAME
+                    synerr()
+                fin
+                c = varslot(tbuf)
+                lex()
+                return nnew(N_IN, c, n, 0, 0)
+            fin
+            need(')')
+            return pwrap(n)
+        is T_NAME
+            c = varslot(tbuf)
+            lex()
+            if tok == '['
+                lex()
+                optnl()
+                e = subs()
+                return nnew(N_IDX, c, e, 0, 0)
+            fin
+            return nnew(N_VAR, c, 0, 0, 0)
+        is T_BLT
+            c = tokv
+            lex()
+            return blt(c)
+        is T_REFUSE
+            refuse(tbuf)
+        is T_GETLINE
+            refuse("getline")
+        is T_FUNCTION
+            nofunc()
+    wend
+    synerr()
+    return 0
+end
+// the binding power of the current token as a binary operator; 0 = none
+def binprec(nc, isl)#1
+    when tok
+        is '^'
+            return 10
+        is '*'
+        is '/'
+        is '%'
+            return 8
+        is '+'
+        is '-'
+            return 7
+        is T_NUM
+        is T_STR
+        is T_NAME
+        is T_BLT
+        is '$'
+        is '('
+        is '!'
+        is T_INC
+        is T_DEC
+            return 6
+        is '~'
+        is T_NOMATCH
+        is T_IN
+            return 5
+        is '<'
+        is T_LE
+        is T_EQ
+        is T_NE
+        is '>'
+        is T_GE
+            return nc ?? 0 :: 5
+        is T_AND
+            return 4
+        is T_OR
+            return 3
+        is '?'
+            return 2
+        is '='
+        is T_ADDEQ
+        is T_SUBEQ
+        is T_MULEQ
+        is T_DIVEQ
+        is T_MODEQ
+        is T_POWEQ
+            return isl ?? 1 :: 0
+    wend
+    return 0
+end
+def expr1(minp, nc)#1
+    word n, r, p, t, op, f5, ty, h[2]
+
+    nest()
+    f5 = 0
+    // a pending primary (print's parenthesised first operand) is the left operand: tok is its operator
+    if pend
+        n = primary()
+    elsif tok == '!'
+        lex()
+        r = expr1(9, nc)
+        n = nnew(N_NOT, 0, r, 0, 0)
+    elsif tok == '-'
+        lex()
+        r = expr1(9, nc)
+        n = nnew(N_NEG, 0, r, 0, 0)
+    elsif tok == '+'
+        lex()
+        r = expr1(9, nc)
+        n = nnew(N_POS, 0, r, 0, 0)
+    else
+        n = primary()
+        if islv(n) and (tok == T_INC or tok == T_DEC)
+            n = nnew(N_INC, ((tok == T_DEC) ?? 3 :: 1), n, 0, 0)
+            lex()
+        fin
+    fin
+    while TRUE
+        p = binprec(nc, islv(n))
+        if bare(n)
+            // the oracle's grammar: a bare /re/ followed by + or - is a concatenation with the unary
+            // term; any other arithmetic or comparison on it is a syntax error
+            if tok == '+' or tok == '-'
+                p = 6
+            elsif p == 8 or p == 10 or tok == '<' or tok == T_LE or tok == T_EQ or tok == T_NE or tok == T_GE
+                synerr()
+            fin
+        fin
+        if p < minp or p == 0
+            break
+        fin
+        t = tok
+        if p == 10
+            lex()
+            r = expr1(10, nc)
+            n = nnew(N_POW, 0, n, r, 0)
+        elsif p >= 6 and p <= 8
+            // a left-associative chain: one node with an item list
+            ty = (p == 8) ?? N_MUL :: ((p == 7) ?? N_ARI :: N_CAT)
+            if p <> 6
+                lex()
+                r = expr1(p + 1, nc)
+            else
+                t = 0
+                r = expr1(7, nc)
+            fin
+            if ^n == ty
+                lapp(n + 4, nnew(N_ARG, t, r, 0, 0))
+            else
+                h[0] = 0
+                h[1] = 0
+                lapp(@h, nnew(N_ARG, t, r, 0, 0))
+                n = nnew(ty, 0, n, h[0], h[1])
+            fin
+        elsif p == 5
+            if f5
+                break
+            fin
+            f5 = 1
+            if t == T_IN
+                lex()
+                if tok <> T_NAME
+                    synerr()
+                fin
+                n = nnew(N_IN, varslot(tbuf), n, 0, 0)
+                lex()
+            elsif t == '~' or t == T_NOMATCH
+                lex()
+                if tok == '/' or tok == T_DIVEQ
+                    lexre(tok == T_DIVEQ)
+                    r = mkre()
+                    lex()
+                else
+                    r = expr1(6, nc)
+                fin
+                n = nnew(N_MAT, (t == T_NOMATCH) ?? 1 :: 0, n, r, 0)
+            else
+                lex()
+                r = expr1(6, nc)
+                // < <= == != > >= are 0..5
+                op = (t == '<') ?? 0 :: ((t == '>') ?? 4 :: ((t == T_LE) ?? 1 :: ((t == T_GE) ?? 5 :: t - T_EQ + 2)))
+                n = nnew(N_CMP, op, n, r, 0)
+            fin
+        elsif p == 4 or p == 3
+            lex()
+            optnl()
+            r = expr1(p + 1, nc)
+            ty = (p == 4) ?? N_AND :: N_OR
+            if ^n == ty
+                lapp(n + 4, nnew(N_ARG, 0, r, 0, 0))
+            else
+                h[0] = 0
+                h[1] = 0
+                lapp(@h, nnew(N_ARG, 0, r, 0, 0))
+                n = nnew(ty, 0, n, h[0], h[1])
+            fin
+        elsif p == 2
+            lex()
+            optnl()
+            r = expr1(1, nc)
+            optnl()
+            need(':')
+            optnl()
+            t = expr1(2, nc)
+            n = nnew(N_CND, 0, n, r, t)
+        else
+            // assignment: = is 0, += -= *= /= %= ^= are 1..6 (the token codes run in that order)
+            op = (t == '=') ?? 0 :: t - T_ADDEQ + 1
+            lex()
+            optnl()
+            r = expr1(1, nc)
+            n = nnew(N_ASG, op, n, r, 0)
+        fin
+    loop
+    return n
+end
+//
+// ---- statements -------------------------------------------------------
+//
+// the end of a simple statement: ; and/or newlines, or the } / EOF that follows
+def endst()#0
+    if tok == ';'
+        lex()
+        optnl()
+    elsif tok == T_NL
+        optnl()
+    elsif tok <> '}' and tok <> T_EOF
+        synerr()
+    fin
+end
+def endtok()#1
+    return tok == ';' or tok == T_NL or tok == '}' or tok == T_EOF
+end
+def prstmt(kind)#1
+    word h[2], g, rk, rt, cnt, n
+
+    h[0] = 0
+    h[1] = 0
+    rk = 0
+    rt = 0
+    if tok == '('
+        lex()
+        optnl()
+        g = expr1(0, 0)
+        optnl()
+        cnt = 1
+        lapp(@h, g)
+        while tok == ','
+            lex()
+            optnl()
+            n = expr1(0, 0)
+            lapp(@h, n)
+            optnl()
+            cnt++
+        loop
+        need(')')
+        if cnt == 1 and not endtok() and tok <> '>' and tok <> T_APPEND and tok <> '|'
+            // (expr) goes on as the first operand of an ordinary print list
+            pend = pwrap(g)
+            h[0] = 0
+            h[1] = 0
+            repeat
+                n = expr1(0, 1)
+                lapp(@h, n)
+                if tok == ','
+                    lex()
+                    optnl()
+                else
+                    break
+                fin
+            until FALSE
+        fin
+    elsif not endtok() and tok <> '>' and tok <> T_APPEND and tok <> '|'
+        repeat
+            n = expr1(0, 1)
+            lapp(@h, n)
+            if tok == ','
+                lex()
+                optnl()
+            else
+                break
+            fin
+        until FALSE
+    fin
+    if tok == '>'
+        rk = 1
+    elsif tok == T_APPEND
+        rk = 2
+    elsif tok == '|'
+        refuse("pipe")
+    fin
+    if rk
+        lex()
+        rt = expr1(7, 1)
+    fin
+    return nnew(S_PRT, kind | (rk << 1), h[0], rt, 0)
+end
+def simple()#1
+    word n, c
+
+    when tok
+        is T_PRINT
+            lex()
+            return prstmt(0)
+        is T_PRINTF
+            lex()
+            return prstmt(1)
+        is T_DELETE
+            lex()
+            if tok <> T_NAME
+                synerr()
+            fin
+            c = varslot(tbuf)
+            lex()
+            if tok == '['
+                lex()
+                optnl()
+                n = subs()
+                return nnew(S_DEL, c, n, 0, 0)
+            fin
+            return nnew(S_DEL, c, 0, 0, 0)
+        is T_NEXT
+            if inbe
+                synerr()
+            fin
+            lex()
+            return nnew(S_NXT, 0, 0, 0, 0)
+        is T_EXIT
+            lex()
+            n = 0
+            if not endtok()
+                n = expr1(0, 0)
+            fin
+            return nnew(S_EXT, 0, n, 0, 0)
+        is T_BREAK
+            lex()
+            return nnew(S_BRK, 0, 0, 0, 0)
+        is T_CONT
+            lex()
+            return nnew(S_CNT, 0, 0, 0, 0)
+        is T_RETURN
+            nofunc()
+    wend
+    n = expr1(0, 0)
+    if ^n == N_INC
+        ^(n + 1) = ^(n + 1) & 2         // the value is unused: x++ is ++x (no copy of the old value)
+    fin
+    return nnew(S_EXP, 0, n, 0, 0)
+end
+// a block: the { is consumed; reads to the matching }
+def block()#1
+    word h[2], n
+
+    h[0] = 0
+    h[1] = 0
+    optnl()
+    while tok <> '}'
+        if tok == T_EOF
+            synerr()
+        fin
+        n = stmt()
+        lapp(@h, n)
+    loop
+    lex()
+    optnl()
+    if h[0] and not *(h[0] + 8)
+        return h[0]             // { one statement } is that statement: one dispatch fewer per run
+    fin
+    return nnew(S_BLK, 0, h[0], 0, 0)
+end
+def stmt()#1
+    word n, a, b, c, d
+
+    nest()
+    when tok
+        is '{'
+            lex()
+            n = block()
+            break
+        is ';'
+            lex()
+            optnl()
+            n = nnew(S_NOP, 0, 0, 0, 0)
+            break
+        is T_IF
+            lex()
+            need('(')
+            a = expr1(0, 0)
+            need(')')
+            optnl()
+            b = stmt()
+            c = 0
+            if tok == T_ELSE
+                lex()
+                optnl()
+                c = stmt()
+            fin
+            n = nnew(S_IF, 0, a, b, c)
+            break
+        is T_WHILE
+            lex()
+            need('(')
+            a = expr1(0, 0)
+            need(')')
+            if tok == ';'
+                lex()
+                optnl()
+                b = nnew(S_NOP, 0, 0, 0, 0)
+            else
+                optnl()
+                b = stmt()
+            fin
+            n = nnew(S_WHL, 0, a, b, 0)
+            break
+        is T_DO
+            lex()
+            optnl()
+            a = stmt()
+            if tok <> T_WHILE
+                synerr()
+            fin
+            lex()
+            need('(')
+            b = expr1(0, 0)
+            need(')')
+            endst()
+            n = nnew(S_DO, 0, a, b, 0)
+            break
+        is T_FOR
+            lex()
+            need('(')
+            a = 0
+            if tok <> ';'
+                a = simple()
+            fin
+            if tok == ')' and a and ^a == S_EXP and ^(*(a + 2)) == N_IN and ^(*(*(a + 2) + 2)) == N_VAR
+                // for (k in array)
+                lex()
+                optnl()
+                b = stmt()
+                n = nnew(S_FIN, ^(*(a + 2) + 1), *(*(a + 2) + 2), b, 0)
+                break
+            fin
+            need(';')
+            optnl()
+            b = 0
+            if tok <> ';'
+                b = expr1(0, 0)
+            fin
+            need(';')
+            optnl()
+            c = 0
+            if tok <> ')'
+                c = simple()
+            fin
+            need(')')
+            if tok == ';'
+                lex()
+                optnl()
+                d = nnew(S_NOP, 0, 0, 0, 0)
+            else
+                optnl()
+                d = stmt()
+            fin
+            n = nnew(S_FOR, 0, a, b, nnew(S_LST, 0, c, d, 0))
+            break
+        otherwise
+            n = simple()
+            endst()
+    wend
+    return n
+end
+//
+// ---- the program ----------------------------------------------------------
+//
+def action()#1
+    if tok <> '{'
+        synerr()
+    fin
+    lex()
+    return block()
+end
+// a BEGIN or END action: next is a syntax error inside it
+def beact()#1
+    word a
+
+    inbe = 1
+    a = action()
+    inbe = 0
+    return a
+end
+export def program()#0
+    word p, p2, a
+
+    tbuf = mal(258)
+    sbuf = mal(256)
+    lineno = 1
+    sref = 0
+    srcidx = 0
+    sn = 0
+    pend = 0
+    nextch()
+    lex()
+    while TRUE
+        while tok == T_NL or tok == ';'
+            lex()
+        loop
+        if tok == T_EOF
+            break
+        fin
+        if tok == T_BEGIN
+            lex()
+            lapp(@rbeg, beact())
+        elsif tok == T_END
+            lex()
+            lapp(@rend, beact())
+        elsif tok == T_FUNCTION
+            nofunc()
+        else
+            p = 0
+            a = 0
+            if tok <> '{'
+                p = expr1(0, 0)
+                if tok == ','
+                    lex()
+                    optnl()
+                    p2 = expr1(0, 0)
+                    p = nnew(N_RNG, 0, p, p2, 0)
+                fin
+            fin
+            if tok == '{'
+                lex()
+                a = block()
+            fin
+            lapp(@rmain, nnew(N_RULE, 0, p, a, 0))
+        fin
+    loop
+    if sref
+        fileio:close(sref)
+    fin
+    fre(tbuf)
+    fre(sbuf)
+end

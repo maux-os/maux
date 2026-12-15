@@ -100,6 +100,12 @@ LZ_SLOT_CNT     equ   14          ;one per bank PRC_INIT puts in
                                   ;the free list -- the most
                                   ;banks that can ever carry a
                                   ;tag at once
+* -- LZ_STATE values (lazyfree.s): a bank is on the free list,
+* -- LIVE (a process runs in it) or HELD (retained, reusable).
+* -- Here, not in lazyfree.s, so kbstore.s names the SAME HELD.
+LZ_FREE         equ   0
+LZ_LIVE         equ   1
+LZ_HELD         equ   2
 LZ_PTH_SIZE     equ   65          ;length byte + up to 64 chars
 LZ_PTH_TOTAL  equ   LZ_SLOT_CNT*LZ_PTH_SIZE   ;910B
 

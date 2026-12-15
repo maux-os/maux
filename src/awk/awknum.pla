@@ -1,0 +1,1274 @@
+//
+// awknum.pla -- AWKNUM, awk's number layer on Apple's SANE (FP6502).
+// docs/AWK-NOTES.md sec 11 is the design and the measurements.
+//
+// THIS FILE IS THE SOURCE (the LOW half of the number layer). Edit it by
+// hand. The other half is src/awk/awknumlc.acme, the language-card
+// segment (the parser and printf), assembled separately at its run
+// address and appended to the cooked image by scripts/plascut.py
+// (--tail-blob). The two share src/awk/inc/awknummap.inc.
+//
+// * Cells are 10 bytes. A cell is a tagged int32 (bytes 0-3 value LE,
+//   4-7 zero, 8-9 $FE $FF: sign 1, exponent $7FFE, explicit integer bit
+//   CLEAR -- an unnormal no SANE operation delivers; NOT $FF $FF, which with
+//   a zero mantissa is SANE's own -infinity) or an SANE extended number
+//   computed at DOUBLE rounding precision. Integer work that stays in
+//   int32 never enters SANE.
+// * The low image holds the int32 fast path (iload ... iput), the SANE
+//   call shims (fp1, fp2), the arithmetic wrappers and the loader. The
+//   entries nparse, nfmt, ntrunc, nistrunc and ncls are three-byte JMPs
+//   into the glue's entry table at $D000.
+// * Text polarity: numparse masks every scanned byte with $7F, so it
+//   reads maux high-bit text and ProDOS low-bit text alike. Output is
+//   low ASCII.
+//
+// MEMORY MAP OF THE NUMBER LAYER (the process's own bank)
+//
+//   zero page   $00-$33  SANE (no save/restore: a process owns its zero
+//                        page; PLVM keeps only transient scratch at
+//                        $06-$09)
+//               $34-$5C  this layer (inc/awknummap.inc: NA NB NR NT
+//                        are the int32 cells, NPA NPB NPD NSV pointers
+//                        and the saved eval-stack index, WP SP NL PV
+//                        T1-T3 LIM the glue's)
+//               $5D-$9D  free
+//   language    $D000-$DFFF  glue segment A (entry table first), the
+//   card                     the $C08B side
+//               $D000-$DFFF  segment E, the exact engine and its digit
+//                            store, the OTHER side ($C083):
+//                            entered and left from segment B only
+//               $E000-$F7FF  FP6502, copied from /usr/lib/SANE
+//               $F800-$FBFF  glue segment B (common)
+//               $FC60-$FCFF  the glue's variables
+//               $FD00-$FDFF  the parser's decimal record (DREC)
+//               $FE00-$FEFF  free
+//               $FF00-$FFFF  the kernel's (never touched)
+//
+//   Nothing else of awk's may keep state in zero page $00-$5C, or in
+//   the card below $FF00, across a call into this module. SANE is not
+//   reentrant: no signal path may run a number operation while a SANE
+//   call is in flight.
+// * FP6502 and the glue are copied into the card by numinit(): SANE a
+//   256-byte page at a time from /usr/lib/SANE, the glue from the
+//   cooked image's tail blob (the sh SEG_INIT mechanism: $C08B read
+//   twice, no re-protect; see docs/LANGUAGE-CARD.md). A warm respawn
+//   finds both intact and skips the work.
+//
+include "inc/cmdsys.plh"
+include "inc/fileio.plh"
+//
+// ---- SANE opwords and constants ------------------------------------
+//
+const FFEXT   = $0000
+const FFCOMP  = $0500
+const FOADD   = $0000
+const FOSUB   = $0002
+const FOMUL   = $0004
+const FODIV   = $0006
+const FOCMP   = $0008
+const FOREM   = $000C
+const FONEG   = $000D
+const FOZ2X   = $000E
+const FOX2Z   = $0010
+const FOSQRT  = $0012
+const FOSETENV = $0001
+const ENVDBL  = $0040     // rounding precision double, nearest, no halts
+const SANELEN = 6144
+const WARMMAGIC = $5A
+const GLUEPAGES = 28      // the most pages the blob may have: A 16, B 4, E 8
+const APAGES = 16         // segment A: the $C08B side, $D000-$DFFF
+const BPAGES = 4          // segment B: common $F800-$FBFF; E (the $C083 side) follows
+//
+// ---- mutable state (restored on every cooked launch) ---------------
+//
+byte xa[10]
+byte xb[10]
+byte icomp[8]
+byte lcbuf[256]
+byte warmflag = 0
+byte relflag = 0
+predef stampcell()#0
+predef lcblob()#0
+word stampad = @stampcell
+word blobad = @lcblob
+byte saneid[8] = $68,$85,$00,$68,$85,$01,$68,$29
+//
+// Everything from this zero-byte export to bytecode is immutable native
+// text -- EXCEPT stampcell, the one deliberate exception (a data byte
+// inside a never-called asm block, because PLASMA data cannot follow asm): it must
+// SURVIVE a warm respawn (plascut restores only the range above this
+// marker), and the loader zeroes it on a cold spawn because the cold
+// spawn re-reads the file. It sits BELOW the cooked heap start, so the
+// heap that grows over the dead glue copy never reaches it. lcblob is
+// the other: six bytes plascut patches with the tail blob's address,
+// length and checksum (numinit verifies all of it before copying it out).
+// docs/AWK-NOTES.md sec 11.10, 11.11.
+//
+export asm ckdataend()#0
+end
+asm stampcell()#0
+        !BYTE   $00
+end
+export asm lcblob()#0
+        !WORD   $0000
+        !WORD   $0000
+        !WORD   $0000
+end
+asm equates
+        !cpu    65c02
+        !SOURCE "vmsrc/plvmzp.inc"
+        !SOURCE "inc/awknummap.inc"
+end
+//
+// ---- the thin SANE wrapper: Apple's calling convention, nothing else
+// fp1(op, dst)             PUSH dst; PUSH op
+// fp2(op, dst, src)        PUSH src; PUSH dst; PUSH op
+// X/Y come back as the result word.
+//
+asm fp1(op, a)#1
+        LDA     ESTKH,X
+        PHA
+        LDA     ESTKL,X
+        PHA
+        LDA     ESTKH+1,X
+        PHA
+        LDA     ESTKL+1,X
+        PHA
+        INX
+        STX     ESP
+        JSR     $E000
+        TXA
+        LDX     ESP
+        STA     ESTKL,X
+        STY     ESTKH,X
+        RTS
+end
+asm fp2(op, dst, src)#1
+        LDA     ESTKH,X
+        PHA
+        LDA     ESTKL,X
+        PHA
+        LDA     ESTKH+1,X
+        PHA
+        LDA     ESTKL+1,X
+        PHA
+        LDA     ESTKH+2,X
+        PHA
+        LDA     ESTKL+2,X
+        PHA
+        INX
+        INX
+        STX     ESP
+        JSR     $E000
+        TXA
+        LDX     ESP
+        STA     ESTKL,X
+        STY     ESTKH,X
+        RTS
+end
+//
+// lcpage(src, pg) -- copy 256 bytes at src to page pg ($D0-$FE) of the
+// process language card. $C08B twice is the house write-enable; there
+// is NO re-protect (docs/LANGUAGE-CARD.md).
+//
+asm lcpage2(src, pg)#0
+        LDA     ESTKL+1,X
+        STA     NPA
+        LDA     ESTKH+1,X
+        STA     NPA+1
+        LDA     #$00
+        STA     NPB
+        LDA     ESTKL,X
+        STA     NPB+1
+        INX
+        INX
+        LDA     $C083
+        LDA     $C083
+        LDY     #$00
+LC2LP   LDA     (NPA),Y
+        STA     (NPB),Y
+        INY
+        BNE     LC2LP
+        LDA     $C08B
+        LDA     $C08B
+        RTS
+end
+//
+// lcpage(src, pg) -- as lcpage2 for the default bank
+//
+asm lcpage(src, pg)#0
+        LDA     ESTKL+1,X
+        STA     NPA
+        LDA     ESTKH+1,X
+        STA     NPA+1
+        LDA     #$00
+        STA     NPB
+        LDA     ESTKL,X
+        STA     NPB+1
+        INX
+        INX
+        LDA     $C08B
+        LDA     $C08B
+        LDY     #$00
+LCPLP   LDA     (NPA),Y
+        STA     (NPB),Y
+        INY
+        BNE     LCPLP
+        RTS
+end
+//
+// lcsel() -- select the language card the way the house does: read RAM,
+// the $C08B side, write-enabled ($C08B twice). A warm start touches the
+// card without lcpage, so it says so itself instead of trusting that the
+// kernel left that side selected (K_LCBANK 0). (Banks are named here by
+// soft-switch address only: the house equates and Apple's names disagree.)
+//
+asm lcsel()#0
+        LDA     $C08B
+        LDA     $C08B
+        RTS
+end
+//
+// blobsum(src, len) -- the tail blob's checksum: s1 += byte, s2 += s1,
+// both mod 255 (end-around carry), over len bytes (a whole number of
+// pages); s1 | s2 << 8. (Mod 256 gave every byte a weight periodic in 256:
+// page swaps and +d/-d pairs 256 apart cancelled.)
+// plascut.py tail_sum computes the same pair.
+//
+asm blobsum(src, len)#1
+        LDA     ESTKL+1,X
+        STA     NPA
+        LDA     ESTKH+1,X
+        STA     NPA+1
+        LDA     ESTKH,X
+        STA     NCT
+        INX
+        LDA     #$00
+        STA     NR0
+        STA     NR1
+        TAY
+BSLP    LDA     (NPA),Y
+        CLC
+        ADC     NR0
+        ADC     #$00            ; end-around carry: mod 255
+        STA     NR0
+        CLC
+        ADC     NR1
+        ADC     #$00
+        STA     NR1
+        INY
+        BNE     BSLP
+        INC     NPA+1
+        DEC     NCT
+        BNE     BSLP
+        LDA     NR0
+        STA     ESTKL,X
+        LDA     NR1
+        STA     ESTKH,X
+        RTS
+end
+//
+// lcsum() -- 16-bit sum of the 24 language-card pages (a test probe).
+//
+asm lcsum()#1
+        DEX
+        LDA     #$00
+        STA     NPA
+        STA     NR0
+        STA     NR1
+        LDA     #$E0
+        STA     NPA+1
+        LDA     #24
+        STA     NCT
+        LDY     #$00
+LSLP    LDA     (NPA),Y
+        CLC
+        ADC     NR0
+        STA     NR0
+        BCC     LSNC
+        INC     NR1
+LSNC    INY
+        BNE     LSLP
+        INC     NPA+1
+        DEC     NCT
+        BNE     LSLP
+        LDA     NR0
+        STA     ESTKL,X
+        LDA     NR1
+        STA     ESTKH,X
+        RTS
+end
+//
+// ---- the int32 fast path: natives on ZP A ($34), B ($38), R ($3C) ---
+//
+// iload(a, b): 1 iff BOTH cells are tagged int32; loads A and B.
+//
+asm iload(a, b)#1
+        LDA     ESTKL,X
+        STA     NPB
+        LDA     ESTKH,X
+        STA     NPB+1
+        LDA     ESTKL+1,X
+        STA     NPA
+        LDA     ESTKH+1,X
+        STA     NPA+1
+        INX
+        LDY     #$09
+        LDA     (NPA),Y
+        CMP     #$FF
+        BNE     ILNO
+        DEY
+        LDA     (NPA),Y
+        CMP     #$FE
+        BNE     ILNO
+        DEY
+        LDA     (NPA),Y
+        BNE     ILNO
+        LDY     #$09
+        LDA     (NPB),Y
+        CMP     #$FF
+        BNE     ILNO
+        DEY
+        LDA     (NPB),Y
+        CMP     #$FE
+        BNE     ILNO
+        DEY
+        LDA     (NPB),Y
+        BNE     ILNO
+        LDY     #$00
+        LDA     (NPA),Y
+        STA     NA0
+        INY
+        LDA     (NPA),Y
+        STA     NA1
+        INY
+        LDA     (NPA),Y
+        STA     NA2
+        INY
+        LDA     (NPA),Y
+        STA     NA3
+        LDY     #$00
+        LDA     (NPB),Y
+        STA     NB0
+        INY
+        LDA     (NPB),Y
+        STA     NB1
+        INY
+        LDA     (NPB),Y
+        STA     NB2
+        INY
+        LDA     (NPB),Y
+        STA     NB3
+        LDA     #$01
+        BNE     ILRET
+ILNO    LDA     #$00
+ILRET   STA     ESTKL,X
+        LDA     #$00
+        STA     ESTKH,X
+        RTS
+end
+//
+// iadd() / isub(): R = A +/- B; 1 iff no int32 overflow.
+//
+asm iadd()#1
+        DEX
+        CLC
+        LDA     NA0
+        ADC     NB0
+        STA     NR0
+        LDA     NA1
+        ADC     NB1
+        STA     NR1
+        LDA     NA2
+        ADC     NB2
+        STA     NR2
+        LDA     NA3
+        ADC     NB3
+        STA     NR3
+        BVS     IAOV
+        LDA     #$01
+        BNE     IARET
+IAOV    LDA     #$00
+IARET   STA     ESTKL,X
+        LDA     #$00
+        STA     ESTKH,X
+        RTS
+end
+asm isub()#1
+        DEX
+        SEC
+        LDA     NA0
+        SBC     NB0
+        STA     NR0
+        LDA     NA1
+        SBC     NB1
+        STA     NR1
+        LDA     NA2
+        SBC     NB2
+        STA     NR2
+        LDA     NA3
+        SBC     NB3
+        STA     NR3
+        BVS     ISOV
+        LDA     #$01
+        BNE     ISRET
+ISOV    LDA     #$00
+ISRET   STA     ESTKL,X
+        LDA     #$00
+        STA     ESTKH,X
+        RTS
+end
+//
+// icmp(): 1 if A < B, 2 if equal, 3 if A > B (signed).
+//
+asm icmp()#1
+        DEX
+        LDA     NA0
+        EOR     NB0
+        BNE     ICNE
+        LDA     NA1
+        EOR     NB1
+        BNE     ICNE
+        LDA     NA2
+        EOR     NB2
+        BNE     ICNE
+        LDA     NA3
+        EOR     NB3
+        BNE     ICNE
+        LDA     #$02
+        BNE     ICRET
+ICNE    SEC
+        LDA     NA0
+        SBC     NB0
+        LDA     NA1
+        SBC     NB1
+        LDA     NA2
+        SBC     NB2
+        LDA     NA3
+        SBC     NB3
+        BVC     ICNV
+        EOR     #$80
+ICNV    BMI     ICLT
+        LDA     #$03
+        BNE     ICRET
+ICLT    LDA     #$01
+ICRET   STA     ESTKL,X
+        LDA     #$00
+        STA     ESTKH,X
+        RTS
+end
+//
+// ineg(): R = -A; 0 when A is 0 (negative zero needs SANE) or INT_MIN.
+//
+asm ineg()#1
+        DEX
+        LDA     NA0
+        ORA     NA1
+        ORA     NA2
+        ORA     NA3
+        BEQ     INNO
+        SEC
+        LDA     #$00
+        SBC     NA0
+        STA     NR0
+        LDA     #$00
+        SBC     NA1
+        STA     NR1
+        LDA     #$00
+        SBC     NA2
+        STA     NR2
+        LDA     #$00
+        SBC     NA3
+        STA     NR3
+        BVS     INNO
+        LDA     #$01
+        BNE     INRET
+INNO    LDA     #$00
+INRET   STA     ESTKL,X
+        LDA     #$00
+        STA     ESTKH,X
+        RTS
+end
+//
+// imul(): R = A * B; 0 on int32 overflow or when the exact product is a
+// negative zero (SANE makes the -0).
+//
+asm imul()#1
+        DEX
+        LDA     NA3
+        EOR     NB3
+        AND     #$80
+        STA     NSG
+        LDA     NA3
+        BPL     IMA1
+        SEC
+        LDA     #$00
+        SBC     NA0
+        STA     NA0
+        LDA     #$00
+        SBC     NA1
+        STA     NA1
+        LDA     #$00
+        SBC     NA2
+        STA     NA2
+        LDA     #$00
+        SBC     NA3
+        STA     NA3
+IMA1    LDA     NB3
+        BPL     IMB1
+        SEC
+        LDA     #$00
+        SBC     NB0
+        STA     NB0
+        LDA     #$00
+        SBC     NB1
+        STA     NB1
+        LDA     #$00
+        SBC     NB2
+        STA     NB2
+        LDA     #$00
+        SBC     NB3
+        STA     NB3
+IMB1    LDA     NA0
+        ORA     NA1
+        ORA     NA2
+        ORA     NA3
+        BEQ     IMZ
+        LDA     NB0
+        ORA     NB1
+        ORA     NB2
+        ORA     NB3
+        BEQ     IMZ
+        LDA     NB2
+        ORA     NB3
+        BEQ     IMGO
+        LDA     NA0
+        LDY     NB0
+        STY     NA0
+        STA     NB0
+        LDA     NA1
+        LDY     NB1
+        STY     NA1
+        STA     NB1
+        LDA     NA2
+        LDY     NB2
+        STY     NA2
+        STA     NB2
+        LDA     NA3
+        LDY     NB3
+        STY     NA3
+        STA     NB3
+        LDA     NB2
+        ORA     NB3
+        BNE     IMOV1
+IMGO    LDA     #$00
+        STA     NR0
+        STA     NR1
+        STA     NR2
+        STA     NR3
+        LDY     #$10
+IMLP    ASL     NR0
+        ROL     NR1
+        ROL     NR2
+        ROL     NR3
+        BCS     IMOV1
+        ASL     NB0
+        ROL     NB1
+        BCC     IMNX
+        CLC
+        LDA     NR0
+        ADC     NA0
+        STA     NR0
+        LDA     NR1
+        ADC     NA1
+        STA     NR1
+        LDA     NR2
+        ADC     NA2
+        STA     NR2
+        LDA     NR3
+        ADC     NA3
+        STA     NR3
+        BCS     IMOV1
+IMNX    DEY
+        BNE     IMLP
+        LDA     NSG
+        BMI     IMNEG
+        LDA     NR3
+        BMI     IMOV1
+        BPL     IMOK
+IMZ     LDA     NSG
+        BMI     IMOV1
+        LDA     #$00
+        STA     NR0
+        STA     NR1
+        STA     NR2
+        STA     NR3
+        BEQ     IMOK
+IMOV1   LDA     #$00
+        BEQ     IMRET
+IMNEG   LDA     NR3
+        BPL     IMNG2
+        CMP     #$80
+        BNE     IMOV2
+        LDA     NR0
+        ORA     NR1
+        ORA     NR2
+        BNE     IMOV2
+        BEQ     IMOK
+IMNG2   SEC
+        LDA     #$00
+        SBC     NR0
+        STA     NR0
+        LDA     #$00
+        SBC     NR1
+        STA     NR1
+        LDA     #$00
+        SBC     NR2
+        STA     NR2
+        LDA     #$00
+        SBC     NR3
+        STA     NR3
+IMOK    LDA     #$01
+        BNE     IMRET
+IMOV2   LDA     #$00
+IMRET   STA     ESTKL,X
+        LDA     #$00
+        STA     ESTKH,X
+        RTS
+end
+//
+// idm(w): 32-bit signed divide on A / B.  w = 0: the EXACT quotient to
+// R; w = 1: the C remainder (sign of the dividend) to R.  Returns 1 =
+// done, 0 = use SANE (inexact quotient, INT_MIN/-1, or a negative
+// zero), 2 = divide by zero.
+//
+asm idm(w)#1
+        LDA     ESTKL,X
+        STA     NCT
+        LDA     NB0
+        ORA     NB1
+        ORA     NB2
+        ORA     NB3
+        BNE     IDGO
+        LDA     #$02
+        STA     ESTKL,X
+        LDA     #$00
+        STA     ESTKH,X
+        RTS
+IDGO    LDA     NA3
+        EOR     NB3
+        AND     #$80
+        STA     NSG
+        LDA     NA3
+        AND     #$80
+        STA     NSA
+        LDA     NA3
+        BPL     IDA1
+        SEC
+        LDA     #$00
+        SBC     NA0
+        STA     NA0
+        LDA     #$00
+        SBC     NA1
+        STA     NA1
+        LDA     #$00
+        SBC     NA2
+        STA     NA2
+        LDA     #$00
+        SBC     NA3
+        STA     NA3
+IDA1    LDA     NB3
+        BPL     IDB1
+        SEC
+        LDA     #$00
+        SBC     NB0
+        STA     NB0
+        LDA     #$00
+        SBC     NB1
+        STA     NB1
+        LDA     #$00
+        SBC     NB2
+        STA     NB2
+        LDA     #$00
+        SBC     NB3
+        STA     NB3
+IDB1    LDA     #$00
+        STA     NT0
+        STA     NT1
+        STA     NT2
+        STA     NT3
+        LDY     #$20
+IDLP    ASL     NA0
+        ROL     NA1
+        ROL     NA2
+        ROL     NA3
+        ROL     NT0
+        ROL     NT1
+        ROL     NT2
+        ROL     NT3
+        SEC
+        LDA     NT0
+        SBC     NB0
+        STA     NR0
+        LDA     NT1
+        SBC     NB1
+        STA     NR1
+        LDA     NT2
+        SBC     NB2
+        STA     NR2
+        LDA     NT3
+        SBC     NB3
+        STA     NR3
+        BCC     IDNX
+        LDA     NR0
+        STA     NT0
+        LDA     NR1
+        STA     NT1
+        LDA     NR2
+        STA     NT2
+        LDA     NR3
+        STA     NT3
+        INC     NA0
+IDNX    DEY
+        BNE     IDLP
+        LDA     NCT
+        BNE     IDREM
+        LDA     NT0
+        ORA     NT1
+        ORA     NT2
+        ORA     NT3
+        BNE     IDFB
+        LDA     NSG
+        BMI     IDQN
+        LDA     NA3
+        BMI     IDFB
+        BPL     IDQCP
+IDQN    LDA     NA0
+        ORA     NA1
+        ORA     NA2
+        ORA     NA3
+        BEQ     IDFB
+        LDA     NA3
+        BPL     IDQNG
+        CMP     #$80
+        BNE     IDFB
+        LDA     NA0
+        ORA     NA1
+        ORA     NA2
+        BNE     IDFB
+        BEQ     IDQCP
+IDQNG   SEC
+        LDA     #$00
+        SBC     NA0
+        STA     NA0
+        LDA     #$00
+        SBC     NA1
+        STA     NA1
+        LDA     #$00
+        SBC     NA2
+        STA     NA2
+        LDA     #$00
+        SBC     NA3
+        STA     NA3
+IDQCP   LDA     NA0
+        STA     NR0
+        LDA     NA1
+        STA     NR1
+        LDA     NA2
+        STA     NR2
+        LDA     NA3
+        STA     NR3
+        LDA     #$01
+        BNE     IDRET
+IDFB    LDA     #$00
+        BEQ     IDRET
+IDREM   LDA     NSA
+        BPL     IDRP
+        LDA     NT0
+        ORA     NT1
+        ORA     NT2
+        ORA     NT3
+        BEQ     IDFB
+        SEC
+        LDA     #$00
+        SBC     NT0
+        STA     NT0
+        LDA     #$00
+        SBC     NT1
+        STA     NT1
+        LDA     #$00
+        SBC     NT2
+        STA     NT2
+        LDA     #$00
+        SBC     NT3
+        STA     NT3
+IDRP    LDA     NT0
+        STA     NR0
+        LDA     NT1
+        STA     NR1
+        LDA     NT2
+        STA     NR2
+        LDA     NT3
+        STA     NR3
+        LDA     #$01
+IDRET   STA     ESTKL,X
+        LDA     #$00
+        STA     ESTKH,X
+        RTS
+end
+//
+// iput(d): store R as a tagged int32 cell at d.
+//
+asm iput(d)#0
+        LDA     ESTKL,X
+        STA     NPD
+        LDA     ESTKH,X
+        STA     NPD+1
+        INX
+        LDY     #$00
+        LDA     NR0
+        STA     (NPD),Y
+        INY
+        LDA     NR1
+        STA     (NPD),Y
+        INY
+        LDA     NR2
+        STA     (NPD),Y
+        INY
+        LDA     NR3
+        STA     (NPD),Y
+        INY
+        LDA     #$00
+        STA     (NPD),Y
+        INY
+        STA     (NPD),Y
+        INY
+        STA     (NPD),Y
+        INY
+        STA     (NPD),Y
+        INY
+        LDA     #$FE
+        STA     (NPD),Y
+        INY
+        LDA     #$FF
+        STA     (NPD),Y
+        RTS
+end
+//
+// ---- the glue entries: three-byte JMPs into the language card -------
+//
+// Each runs with X = the eval-stack index and returns with RTS, like any
+// asm def: the glue (awknumlc.acme) does the work and its RTS comes back
+// to the PLASMA interpreter. The addresses are the entry table's, in
+// inc/awknummap.inc; the glue asserts them.
+//
+// nparse(d, p, n)           -> characters consumed
+// nfmt(out, cap, a, conv, flags, width, prec)
+//                           -> length, -1 does not fit, -2 not a conversion
+// ntrunc(c)                 truncate the extended cell c toward zero
+// nistrunc(a)               -> 1 if the extended cell a is integral
+// ncls(c)                   -> 0 finite or int32, 1 infinity, 2 NaN
+//
+asm nparse(d, p, n)#1
+        JMP     GL_NPARSE
+end
+asm nfmt(out, cap, a, conv, flags, width, prec)#1
+        JMP     GL_NFMT
+end
+asm ntrunc(c)#0
+        JMP     GL_NTRUNC
+end
+asm nistrunc(a)#1
+        JMP     GL_NISTRUNC
+end
+asm ncls(c)#1
+        JMP     GL_NCLS
+end
+// ---- loader ----------------------------------------------------------
+//
+// numinit() -- install the glue and FP6502 in the language card and set
+// the SANE environment. 0 ok; 1 /usr/lib/SANE missing; 2 the file is not
+// the 6,144-byte FP6502 image; 3 the image was cooked without the glue, or
+// the heap already ran over it (see below).
+// A warm respawn finds `stamp` still set (it is outside the restore
+// range; a cold spawn re-reads the file, so it arrives 0) and the card
+// still holding both, and does nothing. The stamp is written LAST, after
+// everything landed: a process killed mid-copy cannot leave a stamped
+// half image.
+//
+// The glue is copied FIRST, from the tail blob (address, length and
+// checksum in lcblob, patched by plascut): once copied, nothing ever reads the low
+// copy again, and the cooked heap grows over it. THE BLOB IS THE START OF
+// THE HEAP: call numinit() before the first allocheap/heapalloc (the
+// cooked FILEIO allocates nothing); a cold start after an allocation that
+// touched ANY byte of the blob fails the checksum and returns 3. Page 0-15 go to
+// $D000-$DFFF, the rest to $F800 up.
+//
+// OPEN PATH declaring the intent a2open cannot: COUNT is the parmlist's param_count byte, which
+// the kernel parses (PRC_OPEN_INT) -- 3 no intent (may write), OPEN_RO ($83) reads only and joins
+// a file one writer holds, OPEN_APPEND ($23) puts every write at the end of the file. Otherwise
+// a2open's call byte for byte, minus its NEWLINE-table reset: awk never sets a newline mode.
+// Every open in awk goes through here (scripts/check_open_census.py lists them). 0 if it fails.
+export def openx(path, count)#1
+    byte params[6]
+
+    params.0 = count
+    params:1 = path
+    params:3 = 0
+    params.5 = 0
+    syscall($C8, @params)
+    return params.5
+end
+export def numinit()#1
+    word ref, i, n, tot, src, len, sum
+
+    warmflag = 0
+    relflag = 0
+    lcsel()
+    src = ^blobad | (^(blobad + 1) << 8)
+    len = ^(blobad + 2) | (^(blobad + 3) << 8)
+    sum = ^(blobad + 4) | (^(blobad + 5) << 8)
+    if ^stampad == WARMMAGIC
+        warmflag = 1
+    else
+        if len == 0 or (len & $FF) <> 0 or isugt(len, GLUEPAGES * 256)
+            return 3
+        fin
+        if blobsum(src, len) <> sum     // damaged (or never patched): junk, not code
+            return 3
+        fin
+        for i = 0 to (len >> 8) - 1
+            if i < APAGES
+                lcpage(src + (i << 8), $D0 + i)
+            elsif i < APAGES + BPAGES
+                lcpage(src + (i << 8), $F8 + i - APAGES)
+            else
+                lcpage2(src + (i << 8), $D0 + i - APAGES - BPAGES)
+            fin
+        next
+        ref = openx("/usr/lib/SANE", $83)   // OPEN_RO: it only reads
+        if not ref
+            return 1
+        fin
+        tot = 0
+        for i = 0 to 23
+            n = fileio:read(ref, @lcbuf, 256)
+            if n <> 256
+                break
+            fin
+            if i == 0
+                for n = 0 to 7
+                    if lcbuf[n] <> saneid[n]
+                        fileio:close(ref)
+                        return 2
+                    fin
+                next
+            fin
+            lcpage(@lcbuf, $E0 + i)
+            tot = tot + 256
+        next
+        n = fileio:read(ref, @lcbuf, 1)
+        fileio:close(ref)
+        if tot <> SANELEN or n
+            return 2
+        fin
+        ^stampad = WARMMAGIC
+    fin
+    // the heap starts PAST the blob (plascut): hand the dead copy back, but only if
+    // nothing was allocated since the program started (a release would take the
+    // allocation with it); otherwise the blob's pages stay reserved
+    if heapmark() == src + len
+        heaprelease(src)
+        relflag = 1
+    fin
+    fp1(FOSETENV, ENVDBL)      // the env word BY VALUE, not a pointer
+    return 0
+end
+//
+// ---- cells -----------------------------------------------------------
+//
+export def numwarm()#1
+    return warmflag
+end
+//
+// numreleased() -- did the last numinit() hand the blob's pages back to
+// the heap?  0 means something was allocated BEFORE it (even a
+// heapalloc(16)) and the blob stays reserved for the whole run: slice 1
+// asserts this is 1 (argv scan and file opens, then numinit, then
+// everything else).
+//
+export def numreleased()#1
+    return relflag
+end
+export def numlcsum()#1
+    return lcsum()
+end
+//
+// ---- cells ---------------------------------------------------------
+//
+export def numisint(c)#1
+    return ^(c + 9) == $FF and ^(c + 8) == $FE and ^(c + 7) == 0
+end
+export def numset(d, lo, hi)#0
+    ^d = lo
+    ^(d + 1) = lo >> 8
+    ^(d + 2) = hi
+    ^(d + 3) = hi >> 8
+    memset(d + 4, 0, 4)
+    ^(d + 8) = $FE
+    ^(d + 9) = $FF
+end
+//
+// toext(dst, c) -- c as an SANE extended number at dst.
+//
+def toext(dst, c)#0
+    if numisint(c)
+        memcpy(@icomp, c, 4)
+        if ^(c + 3) & $80
+            memset(@icomp + 4, $FFFF, 4)
+        else
+            memset(@icomp + 4, 0, 4)
+        fin
+        fp2(FFCOMP | FOZ2X, dst, @icomp)
+    else
+        memcpy(dst, c, 10)
+    fin
+end
+//
+// iszero(c) -- an extended cell (not int) holds zero: SANE normalises
+// every value this package makes, so the explicit integer bit is clear
+// only for zero.
+//
+def iszero(c)#1
+    return ^(c + 7) == 0 and ^(c + 8) == 0 and (^(c + 9) & $7F) == 0
+end
+//
+// isconstzero(c) -- a cell of either kind holds zero (the divisor test).
+//
+def isconstzero(c)#1
+    if numisint(c)
+        return not (^c or ^(c + 1) or ^(c + 2) or ^(c + 3))
+    fin
+    return iszero(c)
+end
+//
+// demote(d) -- d is an integral extended value: make it a tagged int32
+// when it fits and is not a negative zero.
+//
+def demote(d)#0
+    if iszero(d)
+        if ^(d + 9) & $80
+            return
+        fin
+    fin
+    memcpy(@xb, d, 10)
+    fp2(FFCOMP | FOX2Z, @icomp, @xb)
+    if icomp[3] & $80
+        if icomp[4] <> $FF or icomp[5] <> $FF or icomp[6] <> $FF or icomp[7] <> $FF
+            return
+        fin
+    else
+        if icomp[4] or icomp[5] or icomp[6] or icomp[7]
+            return
+        fin
+    fin
+    memcpy(d, @icomp, 4)
+    memset(d + 4, 0, 4)
+    ^(d + 8) = $FE
+    ^(d + 9) = $FF
+end
+//
+// ---- arithmetic ----------------------------------------------------
+//
+def extop2(op, d, a, b)#0
+    toext(@xa, a)
+    if numisint(b)
+        toext(@xb, b)
+        fp2(FFEXT | op, @xa, @xb)
+    else
+        fp2(FFEXT | op, @xa, b)
+    fin
+    memcpy(d, @xa, 10)
+end
+export def numadd(d, a, b)#0
+    if iload(a, b) and iadd()
+        iput(d)
+        return
+    fin
+    extop2(FOADD, d, a, b)
+end
+export def numsub(d, a, b)#0
+    if iload(a, b) and isub()
+        iput(d)
+        return
+    fin
+    extop2(FOSUB, d, a, b)
+end
+export def nummul(d, a, b)#0
+    if iload(a, b) and imul()
+        iput(d)
+        return
+    fin
+    extop2(FOMUL, d, a, b)
+end
+//
+// numdiv / nummod -- 0 ok, 1 division by zero (the caller reports it).
+//
+export def numdiv(d, a, b)#1
+    word r
+
+    if iload(a, b)
+        r = idm(0)
+        if r == 1
+            iput(d)
+            return 0
+        elsif r == 2
+            return 1
+        fin
+    elsif isconstzero(b)
+        return 1
+    fin
+    extop2(FODIV, d, a, b)
+    return 0
+end
+//
+// nummod -- C fmod: the SANE remainder is IEEE (|r| <= |y|/2), so move
+// a result whose sign differs from the dividend's by |y|.
+//
+export def nummod(d, a, b)#1
+    word r
+    byte s
+
+    if iload(a, b)
+        r = idm(1)
+        if r == 1
+            iput(d)
+            return 0
+        elsif r == 2
+            return 1
+        fin
+    elsif isconstzero(b)
+        return 1
+    fin
+    toext(@xa, a)
+    toext(@xb, b)
+    if iszero(@xb)
+        return 1
+    fin
+    s = ^(@xa + 9) & $80
+    fp2(FFEXT | FOREM, @xa, @xb)
+    if iszero(@xa)
+        ^(@xa + 9) = (^(@xa + 9) & $7F) | s
+    elsif (^(@xa + 9) & $80) <> s
+        ^(@xb + 9) = (^(@xb + 9) & $7F) | s
+        fp2(FFEXT | FOADD, @xa, @xb)
+    fin
+    memcpy(d, @xa, 10)
+    return 0
+end
+export def numneg(d, a)#0
+    if iload(a, a) and ineg()
+        iput(d)
+        return
+    fin
+    toext(@xa, a)
+    fp1(FONEG, @xa)
+    memcpy(d, @xa, 10)
+end
+export def numsqrt(d, a)#0
+    toext(@xa, a)
+    fp1(FOSQRT, @xa)
+    memcpy(d, @xa, 10)
+end
+export def numtrunc(d, a)#0
+    if numisint(a)
+        memcpy(d, a, 10)
+        return
+    fin
+    memcpy(@xa, a, 10)
+    ntrunc(@xa)
+    memcpy(d, @xa, 10)
+    demote(d)
+end
+//
+// numtoi -- int32 (lo, hi) of the truncated value, clamped to int32.
+//
+export def numtoi(a)#2
+    byte neg
+
+    if numisint(a)
+        return ^a | (^(a + 1) << 8), ^(a + 2) | (^(a + 3) << 8)
+    fin
+    neg = ^(a + 9) & $80
+    memcpy(@xa, a, 10)
+    ntrunc(@xa)
+    fp2(FFCOMP | FOX2Z, @icomp, @xa)
+    if icomp[3] & $80
+        if icomp[4] == $FF and icomp[5] == $FF and icomp[6] == $FF and icomp[7] == $FF
+            return icomp[0] | (icomp[1] << 8), icomp[2] | (icomp[3] << 8)
+        fin
+    else
+        if not (icomp[4] or icomp[5] or icomp[6] or icomp[7])
+            return icomp[0] | (icomp[1] << 8), icomp[2] | (icomp[3] << 8)
+        fin
+    fin
+    if neg
+        return 0, $8000
+    fin
+    return -1, $7FFF
+end
+//
+// numcmp -- -1, 0, 1 (unordered compares 0).
+//
+export def numcmp(a, b)#1
+    word r
+
+    if iload(a, b)
+        return icmp() - 2
+    fin
+    toext(@xa, a)
+    toext(@xb, b)
+    r = fp2(FFEXT | FOCMP, @xa, @xb) & $FF
+    if r == $40
+        return -1
+    elsif r == $80
+        return 1
+    fin
+    return 0
+end
+//
+// ---- parse and format: thin wrappers over the glue --------------------
+//
+// numparse(d, p, n) -- scan the longest decimal prefix of the n bytes at
+// p (leading isspace, sign, digits, '.', digits, [eE][sign]digits; strtod
+// without hex/inf/nan) into the cell d. Returns the number of bytes
+// consumed (0 = no number, d = int 0). A plain integer of at most 9-10
+// digits becomes a tagged int32 and never touches SANE; anything else
+// goes through a decimal record and FOD2B.
+//
+// numfmt(out, cap, a, conv, flags, width, prec) -- POSIX printf of one
+// number: d i o u x X e E f F g G, flags F_MINUS..F_ZERO in `flags`
+// (1 2 4 8 16), prec negative = none. Returns the length, -1 if the text
+// would not fit in cap bytes (nothing is written at or past out + cap),
+// -2 for a conversion this layer does not do.
+//
+export def numparse(d, p, n)#1
+    return nparse(d, p, n)
+end
+export def numfmt(out, cap, a, conv, flags, width, prec)#1
+    return nfmt(out, cap, a, conv, flags, width, prec)
+end
+//
+// numstr(out, a) -- awk's number-to-string: an integral value prints as
+// %.30g (an integer), anything else as CONVFMT %.6g. out holds 70 bytes.
+//
+export def numstr(out, a)#1
+    if numisint(a)
+        return nfmt(out, 70, a, 'd', 0, 0, -1)
+    fin
+    if nistrunc(a)
+        return nfmt(out, 70, a, 'g', 0, 0, 30)
+    fin
+    return nfmt(out, 70, a, 'g', 0, 0, 6)
+end
+done

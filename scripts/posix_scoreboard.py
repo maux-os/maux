@@ -10,8 +10,8 @@ is written to build/posix/SCOREBOARD.md, and the numbers are whatever the
 suites printed -- nothing here computes a score of its own.
 
 TWO KINDS OF SUITE, stated per row:
-  gate    -- must exit 0 (check-posixsed, check-posixutil). Their known
-             gaps are load-bearing rows that are EXPECTED red; a green run
+  gate    -- must exit 0 (check-posixsed, check-posixutil,
+             check-posixawk). Their known gaps are load-bearing rows that are EXPECTED red; a green run
              means every other row passed AND every gap is still a gap.
   report  -- a conformance REPORT with an exit status (check-posixvi,
              check-posixex, check-fowler): red rows are real divergences
@@ -38,6 +38,9 @@ SUITES = [
     ('check-posixutil', 'gate',
      'every shipped POSIX utility + test/[ vs XCU text',
      r'\[check-posixutil\] TOTAL (\d+)/(\d+)'),
+    ('check-posixawk', 'gate',
+     'awk(1): the POSIX constructs it refuses, held red, vs the host awk',
+     r'\[check-posixawk\] TOTAL (\d+)/(\d+)'),
     ('check-posixsed', 'gate',
      'sed(1) vs the host sed, byte-exact',
      r'\[check-posixsed\] (?:PASS: (\d+)/(\d+)|FAIL: (\d+) of (\d+))'),
@@ -52,6 +55,7 @@ SUITES = [
      r'\[check-posixex\] (\d+)/(\d+) cases passed'),
 ]
 GAPS_RE = r'\[check-posixutil\] (\d+) cases \((\d+) '
+AWK_GAPS_RE = r'\[check-posixawk\] TOTAL \d+/\d+ \((\d+) known gaps'
 
 
 def run(target):
@@ -91,6 +95,10 @@ def score(target, rx):
         gm = re.search(GAPS_RE, text)
         if gm:
             extra = f'{gm.group(2)} named gaps, expected red'
+    if target == 'check-posixawk':
+        gm = re.search(AWK_GAPS_RE, text)
+        if gm:
+            extra = f'{gm.group(1)} named gaps, expected red'
     if 'FAIL' in m.group(0):
         extra = (extra + '; ' if extra else '') + 'summary line says FAIL'
     return a, b, extra

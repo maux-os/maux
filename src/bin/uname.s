@@ -25,14 +25,14 @@
 *            equate anywhere in inc/ or src/kernel). A
 *            constant naming the machine class is the honest
 *            answer available, not an invented network name.
-*   release  "1.0" -- grepped inc/ and src/kernel/ for a
+*   release  "1.1" -- grepped inc/ and src/kernel/ for a
 *            kernel version equate or boot banner string; there
 *            is none (docs list dates and commit hashes, never
 *            a version number). This is a GIT-LESS PLACEHOLDER
 *            constant, stated here rather than silently assumed
 *            -- the day maux gets a real version equate, this
 *            and VERSTR both start reading it instead.
-*   version  "1.0" -- same reasoning; XCU distinguishes release
+*   version  "1.1" -- same reasoning; XCU distinguishes release
 *            (the OS release) from version (this build of it),
 *            but with neither tracked anywhere in the tree they
 *            share the one placeholder rather than inventing a
@@ -216,9 +216,9 @@ SYSNAME     asc   "maux"
             dfb   0
 NODENAME    asc   "apple2e"
             dfb   0
-RELSTR      asc   "1.0"
+RELSTR      asc   "1.1"
             dfb   0
-VERSTR      asc   "1.0"
+VERSTR      asc   "1.1"
             dfb   0
 MACHSTR     asc   "65c02"
             dfb   0

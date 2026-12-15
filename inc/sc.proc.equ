@@ -185,6 +185,9 @@ FDST_FILE   equ   3
 * -- FDST_BLK: a /dev/sNdM block device fdstat tag -- docs/
 * -- KSEG.md "Cells and equates".
 FDST_BLK    equ   4
+* -- FDST_FIFO: a FIFO node open with no intent, not yet bound
+* -- (FIFO-1 3.3). Same number as mm.annex2.equ OFT_FIFO.
+FDST_FIFO   equ   5
 
 * -- ttymode(fd, newflags) = SYS_TTYMODE -- src/kernel/tty7.s
 * -- PRC_TTYMODE. SET the target console's mode flags, RETURN
@@ -366,5 +369,11 @@ SYS_VROOT   equ   25
 * -- until the tick counter reaches it (procfile3.s, SLEEP-1).
 SYS_SLPUNTIL equ 26
 
-* -- $1B-$64 deliberately unassigned -- room to grow without
+* -- SYS_BSTORE: parm = 6 bytes (op, page, bufpage, then owned
+* -- and avail OUT); 256-byte pages between a process and the
+* -- RamWorks banks the kernel allocates to it (kbstore.s,
+* -- KBANK, docs/KBANK.md).
+SYS_BSTORE  equ   27
+
+* -- $1C-$64 deliberately unassigned -- room to grow without
 * renegotiating -- MLI_RANGE_LO (src/kernel/entry.s).

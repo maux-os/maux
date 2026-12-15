@@ -14,6 +14,7 @@
 * silent and indistinguishable from a handler that ran and
 * declined (2026-09-21: SYS_HALT's first run printed its own
 * "kernel refused" line and returned to the prompt).
-K_DISP_COUNT equ 26     ;26: SYS_SLPUNTIL (docs/SLEEP-1.md);
+K_DISP_COUNT equ 27     ;27: SYS_BSTORE (docs/KBANK.md);
+                        ;26 SYS_SLPUNTIL (docs/SLEEP-1.md);
                         ;25 was SYS_VROOT (docs/VROOT.md),
                         ;appended after SYS_DEVLIST

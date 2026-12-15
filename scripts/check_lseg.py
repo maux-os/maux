@@ -124,12 +124,20 @@ def main():
     if os.path.exists(full):
         with open(full, 'rb') as fh:
             raw = fh.read()
-        if raw[-n:] != blob[:n]:
-            probs.append('MAUXPLAY_LSEG is not the tail of the '
-                         'assembled image')
+        # KSPACE3: the boot-once BSEG now follows LSEG, so LSEG is
+        # the last segment BEFORE it (the tail when BSEG is absent)
+        b_org = _read_symbol(out, 'BSEG_ORG')
+        b_end = _read_symbol(out, 'BSEG_END')
+        tail = (b_end - b_org) if b_org is not None and \
+            b_end is not None else 0
+        end = len(raw) - tail
+        if raw[end - n:end] != blob[:n]:
+            probs.append('MAUXPLAY_LSEG is not the last segment before '
+                         'BSEG in the assembled image')
     try:
         from a2til import prodos
-        v = prodos.Volume(os.path.join(ROOT, 'build', 'play.po'))
+        v = prodos.Volume(os.path.join(ROOT, 'build', 'play.po'),
+                          readonly=True)
         staged = v.read_file('/MAUX/LSEG')
         v.close()
         if staged != blob:

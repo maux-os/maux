@@ -257,7 +257,29 @@ START
             lda   #FD_STDIN
             ldx   #TMD_ICANON+TMD_ECHO+TMD_OPOST
             jsr   SC_TTYMODE
-:notty      jsr   ED_INIT                ;SH_EDIT, history
+*-- SH-ARGCOPY: the history ring owns $0600-$07FF, so history
+*-- is on only if argv's packed strings end (exclusive) at or
+*-- below ED_HRING: the last string's NUL is the last argv byte.
+*-- Decided here, after ENV_IMPORT (the environment's strings
+*-- are dead) and before ED_INIT, on EVERY entry: the cell is
+*-- arena, so a warm respawn inherits the last run's value and
+*-- must not trust it.
+:notty      stz   ED_HOFF
+            lda   ARGC
+            beq   :ahok                  ;argc 0: end is $0300
+            dec   a
+            jsr   GETARG                 ;PTR0 = argv[argc-1]
+:ahlp       lda   (PTR0)
+            beq   :ahend
+            inc   PTR0
+            bne   :ahlp
+            inc   PTR0+1
+            bra   :ahlp
+:ahend      lda   PTR0+1                 ;the last NUL's page
+            cmp   #>ED_HRING             ;below it: end <= $0600
+            bcc   :ahok
+            inc   ED_HOFF
+:ahok       jsr   ED_INIT                ;SH_EDIT, history
 *-- The prompt goes to STDERR, not stdout. It used to go to
 *-- stdout and be excused as "harmless when redirected", which
 *-- was only true because nothing yet redirected the SHELL's own

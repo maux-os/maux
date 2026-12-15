@@ -3485,7 +3485,7 @@ TTY_CASES = [
 # 2026-09-14). EVERY row is hand-authored: sysname/nodename/release/
 # version/machine are maux-specific strings with no host equivalent
 # (this Mac answers "Darwin"/its own hostname/kernel build, never
-# "maux"/"apple2e"/"1.0"). The FIXED PRINT ORDER (sysname nodename
+# "maux"/"apple2e"/"1.1"). The FIXED PRINT ORDER (sysname nodename
 # release version machine, regardless of which order the flags were
 # given) is verified live against this host's own /usr/bin/uname:
 # `uname -s -m` and `uname -m -s` both print "Darwin arm64", never
@@ -3523,7 +3523,7 @@ UNAME_CASES = [
       'Write the current release level of the operating system '
       'implementation.',
       ['-r'],
-      hand=dict(stdout=['1.0'], rc=0,
+      hand=dict(stdout=['1.1'], rc=0,
                 reason="no kernel version equate exists anywhere in "
                        "inc/ or src/kernel/ (grepped) -- a "
                        "git-less placeholder constant, uname.s's "
@@ -3532,7 +3532,7 @@ UNAME_CASES = [
       'Write the current version level of this release of the '
       'operating system implementation.',
       ['-v'],
-      hand=dict(stdout=['1.0'], rc=0,
+      hand=dict(stdout=['1.1'], rc=0,
                 reason="same reasoning as -r -- see module "
                        "header.")),
     C('uname', '-m writes the hardware type',
@@ -3546,7 +3546,7 @@ UNAME_CASES = [
     C('uname', '-a selects all five fields, fixed order',
       'Behave as though all of the options -mnrsv were specified.',
       ['-a'],
-      hand=dict(stdout=['maux apple2e 1.0 1.0 65c02'], rc=0,
+      hand=dict(stdout=['maux apple2e 1.1 1.1 65c02'], rc=0,
                 reason="sysname nodename release version machine, "
                        "space-separated on one line -- the "
                        "traditional order, measured against this "

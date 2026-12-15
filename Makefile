@@ -13,11 +13,34 @@
 # `make check-boot` is the HARD GATE from the task contract -- both
 # backends must show "MAUX ALIVE" via screen_text.
 
-MERLIN32       ?= merlin32
+# SWEEP-FAST F1: merlin32 runs through scripts/merlin32_locked.sh, which
+# serialises runs PER SOURCE DIRECTORY and removes the shared
+# _FileInformation.txt sidecar before it unlocks (two concurrent runs in one
+# directory otherwise truncate and delete each other's). The real assembler
+# is $MERLIN32_BIN (default: merlin32 on PATH). Set MERLIN32 yourself to
+# bypass the wrapper.
+MERLIN32       ?= $(CURDIR)/scripts/merlin32_locked.sh
 SRC            := src
 BUILD          := build
 SCRIPTS        := scripts
 INC            := inc
+
+# SWEEP-PLAYSPLIT D1: the PHONY base images (play.po, full.po, demo-*.po)
+# are rebuilt by every dependent, which is right for a human (a
+# write-through boot dirties the volume) and wrong during a sweep, where
+# a rebuild under a reader is a hazard. scripts/sweep_par.sh builds them
+# once, records their sha256, and exports MAUX_SWEEP_FROZEN=1; this
+# makes each builder recipe a no-op for the length of the sweep when the
+# image exists. Outside a sweep the variable is unset and nothing changes.
+# $(call FROZEN_OR,IMAGE-FILE,BUILD-COMMAND). The freeze applies only when
+# MAUX_SWEEP_FROZEN is exactly 1 (as in mcp_drive.py) AND the image's own
+# realpath is in the sweep-owned MAUX_FROZEN_IMAGES set; a stray export of
+# either (=0, =1 with no set, a set naming other files) builds normally.
+# sweep_par.sh also clears both before its own pre-build. No chmod: see
+# docs/SWEEP-PLAYSPLIT.md D1 for why a read-only image is no tripwire.
+define FROZEN_OR
+if [ "$$MAUX_SWEEP_FROZEN" = 1 ] && [ -f $(1) ] && case ":$$MAUX_FROZEN_IMAGES:" in *":$$(cd "$$(dirname $(1))" && pwd -P)/$$(basename $(1)):"*) true ;; *) false ;; esac; then echo "$(1): frozen for the sweep, not rebuilt"; else echo "$(2)"; $(2); fi
+endef
 DEPS_ROOT      ?= $(CURDIR)/.deps
 -include $(DEPS_ROOT)/dependencies.mk
 # The dependency tier this tree was provisioned for (docs/DEPS-TIER.md).
@@ -150,7 +173,9 @@ UTILS          := echo cat ls cp rm sh ed ex grep wc mkdir mv pwd ps as touch \
                   chtyp \
                   nulib2 \
                   mount umount \
-                  bye
+                  bye \
+                  mkfifo \
+                  egrep
 UTIL_BINS      := $(addprefix $(BUILD)/,$(addsuffix .bin,$(UTILS)))
 # liba's seven headers moved to inc/ alongside the ABI equates when
 # the host and guest layouts were unified (docs/LAYOUT.md, 2026-09-16).
@@ -191,7 +216,7 @@ SCHEDWAKEBLK      := $(BUILD)/schedtest_wake.bin
 SCHEDWAKEIMAGE    := $(BUILD)/schedtest_wake.po
 SCHED_DEPS        := $(SRC)/test/sched.common.s $(SRC)/kernel/entry.s \
                       $(SRC)/kernel/entry2.s \
-                      $(SRC)/kernel/ffpage.s $(SRC)/kernel/sched.s \
+                      $(SRC)/kernel/ffpage.s $(SRC)/kernel/ffstamp.s $(SRC)/kernel/sched.s \
                       $(SRC)/kernel/sched2.s $(SRC)/kernel/procsig.s \
                       $(SRC)/kernel/timer.s $(SRC)/kernel/mouse.s \
                       $(MEMMAP_ALL) \
@@ -211,7 +236,7 @@ SCHED_DEPS        := $(SRC)/test/sched.common.s $(SRC)/kernel/entry.s \
 # The `...testb.s` bodies were missing too, for the same reason: the
 # manifest is thin and the body holds the actual test.
 KERNEL_PROC_MODS := $(SRC)/kernel/entry.s $(SRC)/kernel/entry2.s \
-                     $(SRC)/kernel/ffpage.s $(SRC)/kernel/kdisp.s \
+                     $(SRC)/kernel/ffpage.s $(SRC)/kernel/ffstamp.s $(SRC)/kernel/kdisp.s \
                      $(SRC)/kernel/sched.s $(SRC)/kernel/sched2.s \
                      $(SRC)/kernel/bankcopy.s \
                      $(SRC)/kernel/process.s $(SRC)/kernel/process2.s $(SRC)/kernel/procfile.s $(SRC)/kernel/procfile4.s \
@@ -227,7 +252,7 @@ KERNEL_PROC_MODS := $(SRC)/kernel/entry.s $(SRC)/kernel/entry2.s \
                      $(SRC)/kernel/procfork.s \
                      $(SRC)/kernel/ser.s \
                      $(SRC)/kernel/procbye.s \
-                     $(SRC)/kernel/procdev.s $(SRC)/kernel/procdevs.s $(SRC)/kernel/vroot.s \
+                     $(SRC)/kernel/procdev.s $(SRC)/kernel/procdevs.s $(SRC)/kernel/kbstore.s $(SRC)/kernel/kbstores.s $(SRC)/kernel/vroot.s \
                      $(MEMMAP_ALL) $(SYSCALL_ALL) $(EQU_KERNEL) \
                      $(wildcard $(INC)/*.equ)
 
@@ -278,7 +303,7 @@ FORK_DEPS        := $(SRC)/test/forktest.s $(SRC)/test/forktestb.s \
 .PHONY: preflight check-teeth-lib check-sessions-fresh check-teeth-patterns check-sweep-par check-kledger kledger check-carrier man-pages play release check-release-image bootstrap-deps check-deps-selftest check-all-cross check-all-box check-all-box-par check-all-cross-par check-deps check-selfhost check-kernel-images env-image check-env all image clean check-bytes check-dual check-all maux-src-image check-memmap check-userland vendor-prodos vendor-merlin check-asmspike check-modules rel-image check-rel merlin-src-image check-merlin ascore-image check-ascore ascore-process-image check-ascore-process check-ascore-warm ascore-warm-image bufio-image check-bufio sh-image check-sh shlang-image check-shlang play-image check-play v1-system-image bin-image check-v1-system ed-image check-ed ex-image check-ex glob-image check-glob check-argv check-fdact vendor-mame-roms ls-image check-ls as-image check-as ld-image check-ld seek-image check-fleet testev-image check-testev tail-image check-tail nm-image check-nm find-image check-find diff-image check-diff expr-image check-expr du-image check-du comm-image check-comm sumdate-image check-sumdate chmod-image check-chmod textaudit-image check-textaudit shwarm-image check-shwarm e2e-image check-e2e check-e2e-host writefail-image check-writefail-host dirfull-image check-dirfull-host check-dialect check-stagebin check-strip sed-image check-sed check-regex check-posixsed check-posixutil vendor-fowler check-fowler check-posix report-volumes check-shedit check-tabcomp check-release-pack release-candidate release-version-check verify-remote \
 e2efs-image check-e2e-fs-host check-e2e-fs report-liba \
 jobctl-image check-jobctl-b \
-vendor-ftn proshim-image check-proshim check-mlival dd-image check-dd partition-image check-partition devblk-image check-devblk floppy-image check-floppy devfs-image check-devfs check-mount check-exec check-brk check-ps check-devpath check-shfd check-shprefix check-shnlvar check-shforeign check-shmlquote check-shexecloop check-shseq check-openrw check-openrw2 check-openrw2-k check-oappend check-oappend-sh check-open-census check-encoding-census check-loop check-lseg df-image check-df unpack-image check-unpack bpatch-image check-bpatch plasma-image check-plasma plasm-image check-plasm nas-image check-nas nas-rel-image check-nas-rel nas-real-image check-nas-real nas-librel-image check-nas-librel nas-selfmake-image check-nas-selfmake-image check-nas-selfmake full-image check-full check-plasm-full check-examples check-plasma-examples check-liba-pins plascut-image check-plascut profile-image profile-nas
+vendor-ftn proshim-image check-proshim check-mlival dd-image check-dd partition-image check-partition devblk-image check-devblk floppy-image check-floppy devfs-image check-devfs check-mount check-exec check-brk check-ps check-devpath check-shfd check-shprefix check-shnlvar check-shforeign check-shmlquote check-shexecloop check-shseq check-openrw check-openrw2 check-openrw2-k check-oappend check-oappend-sh check-open-census check-encoding-census check-loop check-lseg df-image check-df unpack-image check-unpack bpatch-image check-bpatch plasma-image check-plasma plasm-image check-plasm nas-image check-nas nas-rel-image check-nas-rel nas-real-image check-nas-real nas-librel-image check-nas-librel nas-selfmake-image check-nas-selfmake-image check-nas-selfmake full-image check-full check-plasm-full check-examples check-plasma-examples check-liba-pins plascut-image check-plascut awknum-image check-awknum check-awknum-static release-long-gates awk-image check-awk check-awk-open check-posixawk check-awk-fowler record-awk-fowler check-awk-oracle check-awk-nolib check-awk-teeth profile-image profile-nas check-ffstamp check-bseg-static check-ffpage check-bseg
 
 all: $(IMAGE)
 
@@ -328,10 +353,42 @@ check-deps-selftest:
 # die before running one; the sweep printed its count and exited 0). A stub
 # `make` stands in for the gates, so this is hermetic and takes seconds:
 # rows for a normal sweep, a red gate, the long CHECKLOGDIR, a killed
-# serial lane, a killed play.po lane, a killed xargs worker and a repeated
-# target. It needs only bash and python3, so it runs on both hosts.
+# serial lane, a killed play gate (a pool member: SWEEP-PLAYSPLIT retired
+# the play.po lane), a killed xargs worker, a repeated target, the
+# frozen-image hash check and the once-only build/ pre-build. It also runs
+# the frozen-image mount guard's hermetic rows (frozen_mount_selftest)
+# and the static route row (check_mount_route: every swept mount goes
+# through mcp_drive.call_tool), and the frozen-image reconciliation (check_frozen_images: the
+# frozen-class images in the transitive closure of the sweep == the pre-built set == the
+# recorded-hash set, and each is a no-op frozen and rebuilt unfrozen), and the long-gate manifest
+# (long_gates.py static: declared gates are real, in no sweep, named in RELEASE.md, trigger paths
+# cover the driver's imports, the sweep-size ratchet). It needs only bash and python3, so it runs
+# on both hosts.
 check-sweep-par:
 	$(SWEEP_SH) $(SCRIPTS)/sweep_par_selftest.sh
+	python3 $(SCRIPTS)/frozen_mount_selftest.py
+	python3 $(SCRIPTS)/check_mount_route.py --selftest
+	python3 $(SCRIPTS)/check_mount_route.py
+	python3 $(SCRIPTS)/check_frozen_images.py
+	python3 $(SCRIPTS)/long_gates.py static
+	python3 $(SCRIPTS)/check_prebuild_j.py --selftest
+	python3 $(SCRIPTS)/box_manifest.py --selftest
+
+# SWEEP-FAST F1: is sweep_par.sh's pre-build safe at -j$(PREBUILD_J)?
+# ON-DEMAND, on the BOX only (about 55 minutes: two cold -j1 builds, three
+# cold -jN builds, an eight-row rebuild matrix; 600 MB per tree). In no
+# sweep and not in preflight, by design -- see docs/TOOLCHAIN.md. Re-run it
+# whenever a rule in the pre-build closure changes shape. Its --selftest half
+# (hermetic fixtures, no emulator) IS in check-sweep-par above.
+.PHONY: check-prebuild-j check-box-gate
+check-prebuild-j:
+	python3 $(SCRIPTS)/check_prebuild_j.py
+
+# SWEEP-FAST F2/F3: teeth for scripts/box_gate.sh (the pre-sweep play-image
+# prelude, the H0/H1 tree-identity check, the verified process-group kill).
+# ON-DEMAND, run FROM THE MAC against the box (needs ssh to it); in no sweep.
+check-box-gate:
+	sh $(SCRIPTS)/check_box_gate.sh
 
 $(BUILD):
 	mkdir -p $@
@@ -395,6 +452,100 @@ $(PROBEBLK) $(PROBEBLK)_Output.txt: $(SRC)/test/probetest.s $(SRC)/kernel/bankpr
 $(PROBEIMAGE): $(PROBEBLK) $(SCRIPTS)/build_image.py
 	python3 $(SCRIPTS)/build_image.py $(PROBEBLK) $(PROBEIMAGE) $(IMAGE_BLOCKS)
 
+
+# ---------------------------------------------------------------------------
+# SWEEP-FAST F1 -- the "BIN + BIN_Output.txt" pairs (proshim, proshimpg,
+# byeres, plasma, ld, as). `A A_Output.txt: deps` is TWO rules sharing a
+# recipe on GNU make 3.81 AND 4.3 (only 4.3's `&:` groups, and the Mac has
+# 3.81), so when both outputs are goals under `make -j` the recipe starts
+# twice at once. The portable grouped target is the multi-target PATTERN
+# rule, documented to run its recipe once for all its targets (KFIX9, the
+# play block below). A pattern needs a `%`, so the stem is the one
+# character `b` of ".bin": `A.%in` and `A.%in_Output.txt` share the stem
+# `b`. Three constraints shaped the spelling, all measured on 3.81 and 4.3:
+#  * The two patterns must be DISJOINT. `A.bi%` also matches
+#    `A.bin_Output.txt`, and 3.81 takes the first rule in definition order,
+#    so the long stem `n_Output.txt` won and the recipe's own stem guard
+#    refused it. `.%in` and `.%in_Output.txt` cannot match each other's
+#    file (one ends in `in`, the other in `txt`).
+#  * The affixes must be TIGHT. A loose `pro%.bin` would hijack proshimcr.bin
+#    and every other pro*.bin; `proshim.%in` names one file.
+#  * They must sit BEFORE the generic `$(BUILD)/%.bin` rule below: 3.81
+#    chooses by definition order (3.82+ by shortest stem), so a pair defined
+#    after it lost to it on the Mac and the box alone would have been green.
+# The recipe refuses any other stem. The recipe-less explicit line beside
+# each pattern rule is for the scripts that read the Makefile for "the image
+# and its inputs" (check_manifests.py CHECK 6 skips a `%` target with no `%`
+# prerequisite). Any one output missing reruns the ONE recipe once, under
+# -j too: the missing-primary and missing-byproduct rows of
+# scripts/check_prebuild_j.py's rebuild matrix prove it.
+# ---------------------------------------------------------------------------
+PROSHIM_DEPS   = $(BINSRC)/proshim.s \
+                      $(BINSRC)/proshim.equ $(BUILD)/proshimpg.bin \
+                      $(BUILD)/proshimcr.bin \
+                      $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL)
+$(BUILD)/proshim.bin: $(PROSHIM_DEPS)
+$(BUILD)/proshim.%in $(BUILD)/proshim.%in_Output.txt: $(PROSHIM_DEPS) | $(BUILD)
+	@test "$*" = b || { echo "no recipe for stem $* (only proshim.bin is built here)"; exit 1; }
+	$(MERLIN32) -v1 $(BINSRC)/proshim.s
+	@rm -f $(BINSRC)/_FileInformation.txt
+	@test -f $(BUILD)/proshim.bin || { echo "missing proshim.bin"; exit 1; }
+	@test -f $(BUILD)/proshim.bin_Output.txt || { echo "missing proshim.bin_Output.txt"; exit 1; }
+PROSHIMPG_DEPS = $(BINSRC)/proshimpg.s $(BINSRC)/proshim.equ $(MEMMAP_ALL)
+$(BUILD)/proshimpg.bin: $(PROSHIMPG_DEPS)
+$(BUILD)/proshimpg.%in $(BUILD)/proshimpg.%in_Output.txt: $(PROSHIMPG_DEPS) | $(BUILD)
+	@test "$*" = b || { echo "no recipe for stem $* (only proshimpg.bin is built here)"; exit 1; }
+	$(MERLIN32) -v1 $(BINSRC)/proshimpg.s
+	@rm -f $(BINSRC)/_FileInformation.txt
+	@test -f $(BUILD)/proshimpg.bin || { echo "missing proshimpg.bin"; exit 1; }
+	@test -f $(BUILD)/proshimpg.bin_Output.txt || { echo "missing proshimpg.bin_Output.txt"; exit 1; }
+BYERES_DEPS    = $(SRC)/kernel/byeres.s $(INC)/byeres.equ $(INC)/mm.hw.equ
+$(BUILD)/byeres.bin: $(BYERES_DEPS)
+$(BUILD)/byeres.%in $(BUILD)/byeres.%in_Output.txt: $(BYERES_DEPS) | $(BUILD)
+	@test "$*" = b || { echo "no recipe for stem $* (only byeres.bin is built here)"; exit 1; }
+	$(MERLIN32) -v1 $(SRC)/kernel/byeres.s
+	@rm -f $(SRC)/kernel/_FileInformation.txt
+	@test -f $(BUILD)/byeres.bin || { echo "missing byeres.bin"; exit 1; }
+	@test -f $(BUILD)/byeres.bin_Output.txt || { echo "missing byeres.bin_Output.txt"; exit 1; }
+PLASMABIN_DEPS = $(BINSRC)/plasma.s \
+                   $(BINSRC)/plasmavm.s $(BINSRC)/plasmals.s \
+                   $(BINSRC)/plasmaop.s $(BINSRC)/plasmald.s \
+                   $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL)
+$(BUILD)/plasma.bin: $(PLASMABIN_DEPS)
+$(BUILD)/plasma.%in $(BUILD)/plasma.%in_Output.txt: $(PLASMABIN_DEPS) | $(BUILD)
+	@test "$*" = b || { echo "no recipe for stem $* (only plasma.bin is built here)"; exit 1; }
+	$(MERLIN32) -v1 $(BINSRC)/plasma.s
+	@rm -f $(BINSRC)/_FileInformation.txt
+	@test -f $(BUILD)/plasma.bin || { echo "missing plasma.bin"; exit 1; }
+	@test -f $(BUILD)/plasma.bin_Output.txt || { echo "missing plasma.bin_Output.txt"; exit 1; }
+LDBIN_DEPS     = $(BINSRC)/ld.s \
+                 $(BINSRC)/ldpass.s $(BINSRC)/ldsym.s \
+                 $(BINSRC)/ldpass2.s $(BINSRC)/ldstream.s \
+                 $(BINSRC)/ldzout.s \
+                 $(BINSRC)/ldout.s \
+                 $(BINSRC)/ldlib.s $(BINSRC)/ldscan.s \
+                 $(BINSRC)/ldargf.s \
+                 $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL)
+$(BUILD)/ld.bin: $(LDBIN_DEPS)
+$(BUILD)/ld.%in $(BUILD)/ld.%in_Output.txt: $(LDBIN_DEPS) | $(BUILD)
+	@test "$*" = b || { echo "no recipe for stem $* (only ld.bin is built here)"; exit 1; }
+	$(MERLIN32) -v1 $(BINSRC)/ld.s
+	@rm -f $(BINSRC)/_FileInformation.txt
+	@test -f $(BUILD)/ld.bin || { echo "missing ld.bin"; exit 1; }
+	@test -f $(BUILD)/ld.bin_Output.txt || { echo "missing ld.bin_Output.txt"; exit 1; }
+ASBIN_DEPS     = $(BINSRC)/as.s \
+                  $(BINSRC)/asboot.s $(BINSRC)/asxform.s \
+                  $(BINSRC)/asdiag.s $(LIBA_SRCS) $(MEMMAP_ALL) \
+                  $(SYSCALL_ALL) $(BUILD)/as-stubs.bin \
+                  $(BUILD)/ascore-warm-as.obj \
+                  $(BUILD)/ascore-warm-bank1.obj
+$(BUILD)/as.bin: $(ASBIN_DEPS)
+$(BUILD)/as.%in $(BUILD)/as.%in_Output.txt: $(ASBIN_DEPS) | $(BUILD)
+	@test "$*" = b || { echo "no recipe for stem $* (only as.bin is built here)"; exit 1; }
+	$(MERLIN32) -v1 $(BINSRC)/as.s
+	@rm -f $(BINSRC)/_FileInformation.txt
+	@test -f $(BUILD)/as.bin || { echo "missing as.bin"; exit 1; }
+	@test -f $(BUILD)/as.bin_Output.txt || { echo "missing as.bin_Output.txt"; exit 1; }
 
 # ---------------------------------------------------------------------------
 # task #10 (early-start userland slice): liba + the five draft-ABI utils.
@@ -497,19 +648,6 @@ $(BUILD)/find.bin: $(BINSRC)/findtop.s $(BINSRC)/findact.s \
 # proshim (TASKS.md #19): three pieces assembled standalone at their
 # real addresses ($BF00 page, $E000 core, $F941 ROM stubs) and
 # embedded in proshim.bin via putbin -- the as-stubs.bin mechanism.
-$(BUILD)/proshim.bin $(BUILD)/proshim.bin_Output.txt: $(BINSRC)/proshim.s \
-                      $(BINSRC)/proshim.equ $(BUILD)/proshimpg.bin \
-                      $(BUILD)/proshimcr.bin \
-                      $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL) | $(BUILD)
-	$(MERLIN32) -v1 $(BINSRC)/proshim.s
-	@rm -f $(BINSRC)/_FileInformation.txt
-	@test -f $(BUILD)/proshim.bin || { echo "missing proshim.bin"; exit 1; }
-$(BUILD)/proshimpg.bin $(BUILD)/proshimpg.bin_Output.txt: \
-                        $(BINSRC)/proshimpg.s $(BINSRC)/proshim.equ \
-                        $(MEMMAP_ALL) | $(BUILD)
-	$(MERLIN32) -v1 $(BINSRC)/proshimpg.s
-	@rm -f $(BINSRC)/_FileInformation.txt
-	@test -f $@ || { echo "missing $@"; exit 1; }
 $(BUILD)/proshimcr.bin: $(BINSRC)/proshimcr.s $(BINSRC)/proshim.equ \
                         $(MEMMAP_ALL) $(SYSCALL_ALL) | $(BUILD)
 	$(MERLIN32) $(BINSRC)/proshimcr.s
@@ -524,12 +662,6 @@ $(BUILD)/proshimcr.bin: $(BINSRC)/proshimcr.s $(BINSRC)/proshim.equ \
 # than a PLAYTEST_DEPS assembly input -- playtest.s no longer
 # PUTs/putbins it at all, so listing it under KERNEL_PROC_MODS
 # would trigger rebuilds nothing reads.
-$(BUILD)/byeres.bin $(BUILD)/byeres.bin_Output.txt: \
-                    $(SRC)/kernel/byeres.s $(INC)/byeres.equ \
-                    $(INC)/mm.hw.equ | $(BUILD)
-	$(MERLIN32) -v1 $(SRC)/kernel/byeres.s
-	@rm -f $(SRC)/kernel/_FileInformation.txt
-	@test -f $@ || { echo "missing $@"; exit 1; }
 # byelaunch.s/byefull.bin RETIRED 2026-09-27 (docs/KSEG.md): the `bye
 # PATH.SYSTEM` launch is no longer a standalone assembly concatenated
 # onto byeres.bin -- it is `put` directly into playtest.s's own `org
@@ -537,7 +669,11 @@ $(BUILD)/byeres.bin $(BUILD)/byeres.bin_Output.txt: \
 # header of its own any more) and staged as build/MAUXPLAY_KSEG by
 # scripts/split_kseg.py, part of the $(PLAYTESTBLK) rule above. BYERES
 # is byeres.bin alone again.
-$(BUILD)/proshim-toy.bin: $(SRC)/test/proshimtoy.s | $(BUILD)
+$(BUILD)/proshim-lc.bin: $(SRC)/test/proshimlc.s $(INC)/mm.hw.equ | $(BUILD)
+	$(MERLIN32) $(SRC)/test/proshimlc.s
+	@rm -f $(SRC)/test/_FileInformation.txt
+	@test -f $@ || { echo "missing $@"; exit 1; }
+$(BUILD)/proshim-toy.bin: $(SRC)/test/proshimtoy.s $(INC)/mm.hw.equ | $(BUILD)
 	$(MERLIN32) $(SRC)/test/proshimtoy.s
 	@rm -f $(SRC)/test/_FileInformation.txt
 	@test -f $@ || { echo "missing $@"; exit 1; }
@@ -573,13 +709,6 @@ $(BUILD)/sort.bin: $(BINSRC)/sortcmp.s $(BINSRC)/sortkey.s $(BINSRC)/sortnum.s
 $(BUILD)/cp.bin: $(BINSRC)/cpdir.s $(BINSRC)/cpcopyd.s
 $(BUILD)/dd.bin: $(BINSRC)/ddparse.s $(BINSRC)/ddcopy.s
 $(BUILD)/bpatch.bin: $(BINSRC)/bpatchp.s $(BINSRC)/bpatchd.s
-$(BUILD)/plasma.bin $(BUILD)/plasma.bin_Output.txt: $(BINSRC)/plasma.s \
-                   $(BINSRC)/plasmavm.s $(BINSRC)/plasmals.s \
-                   $(BINSRC)/plasmaop.s $(BINSRC)/plasmald.s \
-                   $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL) | $(BUILD)
-	$(MERLIN32) -v1 $(BINSRC)/plasma.s
-	@rm -f $(BINSRC)/_FileInformation.txt
-	@test -f $(BUILD)/plasma.bin || { echo "missing plasma.bin"; exit 1; }
 $(BUILD)/rm.bin $(BUILD)/cp.bin $(BUILD)/mv.bin: $(LIBA)/cptree2.s
 $(BUILD)/nm.bin: $(BINSRC)/nmtop.s $(BINSRC)/nmscan.s
 
@@ -628,17 +757,6 @@ $(BUILD)/mld.bin: $(BINSRC)/mldload.s
 # exist: the self-host sweep (build_nas_librel_image split mains) cuts
 # ld's REL main in two from it and literalizes the PC equates / `ds
 # EXPR-*` pads of the other three (gen_rel_module.generate_split_main).
-$(BUILD)/ld.bin $(BUILD)/ld.bin_Output.txt: $(BINSRC)/ld.s \
-                 $(BINSRC)/ldpass.s $(BINSRC)/ldsym.s \
-                 $(BINSRC)/ldpass2.s $(BINSRC)/ldstream.s \
-                 $(BINSRC)/ldzout.s \
-                 $(BINSRC)/ldout.s \
-                 $(BINSRC)/ldlib.s $(BINSRC)/ldscan.s \
-                 $(BINSRC)/ldargf.s \
-                 $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL) | $(BUILD)
-	$(MERLIN32) -v1 $(BINSRC)/ld.s
-	@rm -f $(BINSRC)/_FileInformation.txt
-	@test -f $(BUILD)/ld.bin || { echo "missing ld.bin"; exit 1; }
 
 # uniq.s `put`s TWO files: uniqio.s (the buffered input layer
 # GETLINE/GETBYTE/REFILL, the S9-PLAN sec 5 W4 rehearsal) and
@@ -889,7 +1007,7 @@ $(FFPAGESIZEBLK): $(SRC)/test/ffpage.size.s $(SRC)/kernel/ffpage.s | $(BUILD)
 # task #3's full acceptance image: kernel skeleton (entry.s) + $FFxx
 # template (ffpage.s) + fake-process test driver, chain-loaded across
 # multiple SmartPort blocks (syscalltest.s's own LOADER section).
-$(SYSCALLBLK): $(SRC)/test/syscalltest.s $(SRC)/test/syscalltestb.s $(SRC)/kernel/entry.s $(SRC)/kernel/entry2.s $(SRC)/kernel/ffpage.s $(MEMMAP_ALL) $(SYSCALL_ALL) $(EQU_KERNEL) | $(BUILD)
+$(SYSCALLBLK): $(SRC)/test/syscalltest.s $(SRC)/test/syscalltestb.s $(SRC)/kernel/entry.s $(SRC)/kernel/entry2.s $(SRC)/kernel/ffpage.s $(SRC)/kernel/ffstamp.s $(MEMMAP_ALL) $(SYSCALL_ALL) $(EQU_KERNEL) | $(BUILD)
 	$(MERLIN32) -v1 $(SRC)/test/syscalltest.s
 	@rm -f $(SRC)/test/_FileInformation.txt
 	@test -f $(SYSCALLBLK) || { echo "missing $(SYSCALLBLK)"; exit 1; }
@@ -1935,7 +2053,7 @@ $(BUILD)/expr.bin: $(BINSRC)/expr.eval.s $(BINSRC)/expr.ops.s $(BINSRC)/expr.mat
 # manifest. Split 2026-09-21 for real Merlin's 41,215-byte source
 # buffer -- the manifest plus its largest single put had reached
 # 42,539 (check_dialect rule 3), and -F was what tipped it.
-$(BUILD)/grep.bin: $(BINSRC)/grepbody.s
+$(BUILD)/grep.bin: $(BINSRC)/grepbody.s $(BINSRC)/grephand.s
 
 # trbody.s carries tr's implementation and tresc.s its input-set
 # pre-pass (backslash escapes + [:class:]). Split 2026-09-21 for
@@ -2003,7 +2121,8 @@ FULLIMAGE        := $(BUILD)/full.po
 # 2026-08-17 -- which is exactly how a `check-play` teeth-check reported
 # PASS twice against a tty.s change that had never been assembled.
 PLAYTEST_DEPS    := $(SRC)/test/playtest.s $(SRC)/test/playtestb.s \
-                     $(INC)/mm.lseg.equ \
+                     $(SRC)/test/playbseg.s \
+                     $(INC)/mm.lseg.equ $(INC)/mm.bseg.equ \
                      $(SRC)/kernel/mouse.s $(SRC)/kernel/timer.s \
                      $(SRC)/kernel/byelaunch.s $(SRC)/kernel/kdevblk.s \
                      $(SRC)/kernel/kbye.s $(SRC)/kernel/loopseg.s \
@@ -2030,7 +2149,7 @@ PLAYTEST_DEPS    := $(SRC)/test/playtest.s $(SRC)/test/playtestb.s \
 # the pattern rule's.
 $(PLAYTESTBLK): $(PLAYTEST_DEPS) | $(BUILD)
 
-$(BUILD)/MAUX%.SYSTEM $(BUILD)/MAUX%.SYSTEM_Output.txt $(BUILD)/MAUX%_KSEG $(BUILD)/MAUX%_LSEG: $(PLAYTEST_DEPS) | $(BUILD)
+$(BUILD)/MAUX%.SYSTEM $(BUILD)/MAUX%.SYSTEM_Output.txt $(BUILD)/MAUX%_KSEG $(BUILD)/MAUX%_LSEG $(BUILD)/MAUX%_BSEG: $(PLAYTEST_DEPS) | $(BUILD)
 	@test "$*" = PLAY || { echo "no recipe for stem $* (only MAUXPLAY is built here)"; exit 1; }
 	$(MERLIN32) -v1 $(SRC)/test/playtest.s
 	@rm -f $(SRC)/test/_FileInformation.txt
@@ -2039,6 +2158,7 @@ $(BUILD)/MAUX%.SYSTEM $(BUILD)/MAUX%.SYSTEM_Output.txt $(BUILD)/MAUX%_KSEG $(BUI
 	python3 $(SCRIPTS)/split_kseg.py MAUXPLAY
 	@test -f $(BUILD)/MAUXPLAY_KSEG || { echo "missing $(BUILD)/MAUXPLAY_KSEG -- split_kseg.py found no segment"; exit 1; }
 	@test -f $(BUILD)/MAUXPLAY_LSEG || { echo "missing $(BUILD)/MAUXPLAY_LSEG -- split_kseg.py found no low segment"; exit 1; }
+	@test -f $(BUILD)/MAUXPLAY_BSEG || { echo "missing $(BUILD)/MAUXPLAY_BSEG -- split_kseg.py found no boot-once segment"; exit 1; }
 
 # the by-products are named by scripts, not by a rule: keep make from
 # treating them as deletable intermediates of the pattern rule.
@@ -2049,7 +2169,7 @@ $(BUILD)/MAUX%.SYSTEM $(BUILD)/MAUX%.SYSTEM_Output.txt $(BUILD)/MAUX%_KSEG $(BUI
 # does not get that for free: its dependency on a deleted file is
 # only as good as the phony chain above, and .SECONDARY only stops
 # deletion, it never rebuilds.
-.SECONDARY: $(PLAYTESTBLK) $(PLAYTESTBLK)_Output.txt $(BUILD)/MAUXPLAY_KSEG $(BUILD)/MAUXPLAY_LSEG
+.SECONDARY: $(PLAYTESTBLK) $(PLAYTESTBLK)_Output.txt $(BUILD)/MAUXPLAY_KSEG $(BUILD)/MAUXPLAY_LSEG $(BUILD)/MAUXPLAY_BSEG
 
 # Manual pages: docs/man/*.1 (V7 man(1) nroff source, the artifact a
 # period Unix ships) render to build/man/NAME.TXT -- 64 columns so a
@@ -2069,7 +2189,7 @@ man-pages: $(MAN_TXTS)
 # Found 2026-09-20 on the first box sweep after mandoc was installed.
 .DELETE_ON_ERROR:
 
-.PHONY: public-tree check-all-host check-host-sweep check-lc check-altzp check-publish check-ascii check-doctruth check-prodos-version check-volname check-lsbig check-chtyp check-encoding check-nulib2
+.PHONY: check-egrep-lines check-egrep-limits teeth-egrep-lines teeth-egrep-limits check-egrep-zp check-egrep-stack check-egrep-vectors teeth-egrep-zp teeth-egrep-stack teeth-egrep-vectors teeth-grep-handoff teeth-egrep-corpus check-egrep-ref check-egrep check-grep-handoff public-tree check-all-host check-host-sweep check-lc check-altzp check-publish check-ascii check-doctruth check-corpus-pins check-prodos-version check-volname check-lsbig check-chtyp check-encoding check-nulib2
 .PHONY: check-man check-man-image
 check-man: man-pages
 	python3 $(SCRIPTS)/check_man.py
@@ -2082,10 +2202,10 @@ $(BUILD)/man/%.TXT: docs/man/%.1 | $(BUILD)
 	@"$(MANDOC)" -Tascii -O width=64 $< > $@
 	@test -s $@ || { echo "man page $@ rendered empty"; exit 1; }
 
-play-image: $(PLAYTESTBLK) $(BUILD)/MAUXPLAY_KSEG $(BUILD)/MAUXPLAY_LSEG $(UTIL_BINS) $(MAN_TXTS) \
-                    $(BUILD)/byeres.bin $(BUILD)/byetenant.bin $(BUILD)/byetenantd.bin
+play-image: $(PLAYTESTBLK) $(BUILD)/MAUXPLAY_KSEG $(BUILD)/MAUXPLAY_LSEG $(BUILD)/MAUXPLAY_BSEG $(UTIL_BINS) $(MAN_TXTS) \
+                    $(BUILD)/SANE.bin $(BUILD)/byeres.bin $(BUILD)/byetenant.bin $(BUILD)/byetenantd.bin
 	@test -f $(PRODOSBIN) || { echo "missing $(PRODOSBIN) -- run 'make vendor-prodos' first"; exit 1; }
-	python3 $(SCRIPTS)/build_play_image.py
+	@$(call FROZEN_OR,$(BUILD)/play.po,python3 $(SCRIPTS)/build_play_image.py)
 
 # `make play` -- the LIVE window a human uses, on the RELEASE disk
 # (FULLDISK: the disk a developer plays with is the disk a person
@@ -2288,6 +2408,34 @@ check-openrw: play-image $(MCP_SUPERVISOR)
 check-lseg: play-image
 	python3 $(SCRIPTS)/check_lseg.py
 
+# check-ffstamp (docs/KSPACE3.md sec 4.2): the $FFxx page is
+# synthesized by ONE routine (src/kernel/ffstamp.s); no other code
+# may read the 66-byte template indexed, the FFP_FILL literals are
+# tied to the listing, and the stamp-caller list is pinned. Static.
+check-ffstamp: play-image
+	python3 $(SCRIPTS)/check_ffstamp.py
+
+# check-ffpage (docs/KSPACE3.md 4.5 A3): boot play.po, poison the
+# $FFxx page of every free process bank with $A5, spawn and fork, and
+# require each new bank's installed page to equal the host synthesizer's
+# (scripts/ffgolden.py) with its own BANK_ID.
+check-ffpage: play-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_ffpage.py
+
+# check-bseg (docs/KSPACE3.md 4.5): the play harness's boot-once segment
+# (src/test/playbseg.s, loaded into the idle io_buffer pool at $A400).
+# -static: S1 layout, S2 only the loader names it, S3 nothing reloads it
+# (listing + built-in teeth; no emulator, so host-sweep eligible).
+# check-bseg adds D1 (untouched while live), D2 (a page-truncated file
+# halts over a poisoned pool), D3 (never reloaded across a bye).
+check-bseg-static: play-image
+	python3 $(SCRIPTS)/check_bseg.py
+
+check-bseg-dynamic: play-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_bseg_dyn.py
+
+check-bseg: check-bseg-static check-bseg-dynamic
+
 # check-df (docs/DU-DF.md): `df` reports Used/Available from ONE
 # GET_FILE_INFO on the volume directory (TRM: aux_type = total blocks,
 # blocks_used = blocks for all files). The oracle is a2til opening the
@@ -2344,6 +2492,12 @@ check-bpatch: bpatch-image $(MCP_SUPERVISOR)
 # relocatable module (-AMOW, $6502) that `import cmdsys`. The seed
 # flat-loads rt; rt.loadmod relocates hello2 and binds its PUTS import.
 PLASMA         ?= $(HOME)/src/PLASMA
+# /usr/lib/SANE (docs/AWK-NOTES.md sec 11): Apple's FP6502 relocated for
+# the process language card, derived on the host from PLASMA's pinned,
+# sha256-locked FP6502.CODE. Shipped on play.po and so on full.po.
+$(BUILD)/SANE.bin: $(SCRIPTS)/sane_stage.py $(PLASMA)/sysfiles/FP6502.CODE\#060000 | $(BUILD)
+	python3 $(SCRIPTS)/sane_stage.py -o $@
+
 export PLASMA
 XPLASM         := $(PLASMA)/src/xplasm
 PLASMAIMAGE    := $(BUILD)/plasma.po
@@ -2374,10 +2528,20 @@ $(PLASMART): $(SRC)/plasma/rt.pla | $(BUILD)
 	cp $< $(BUILD)/rt.pla
 	cd $(BUILD) && $(XPLASM) -AOW rt.pla
 	acme --setpc 8192 -o $@ $(BUILD)/rt.a
+# SWEEP-FAST F1: build/inc is SHARED by the PLASMA builders (hello2, fileio,
+# nas, cookt), and each used to `cp` its includes into it on every run --
+# under `make -j` one cp truncates a header another xplasm is reading, even
+# when the bytes agree. Each header is now produced by ONE rule, published
+# by rename (a reader sees the old file or the new, never half), and the
+# builders depend on it. Make runs a rule once per invocation, so the four
+# builders no longer write the shared directory at all.
+$(BUILD)/inc/%.plh: $(SRC)/plasma/inc/%.plh | $(BUILD)
+	@mkdir -p $(BUILD)/inc
+	cp $< $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
 $(PLASMAHELLO2): $(SRC)/test/plasma/hello2.pla \
-                 $(SRC)/test/plasma/inc/cmdsys.plh | $(BUILD)
-	mkdir -p $(BUILD)/inc
-	cp $(SRC)/test/plasma/inc/cmdsys.plh $(BUILD)/inc/
+                 $(SRC)/test/plasma/inc/cmdsys.plh \
+                 $(BUILD)/inc/cmdsys.plh | $(BUILD)
+	@cmp -s $(SRC)/test/plasma/inc/cmdsys.plh $(BUILD)/inc/cmdsys.plh || { echo "src/test/plasma/inc/cmdsys.plh differs from src/plasma/inc/cmdsys.plh (hello2 compiles against the shared build/inc copy)"; exit 1; }
 	cp $< $(BUILD)/hello2.pla
 	cd $(BUILD) && $(XPLASM) -AMOW hello2.pla
 	acme --setpc 8190 -o $@ $(BUILD)/hello2.a
@@ -2419,9 +2583,8 @@ $(PLASMLONGJMP_MOD): $(PLASMA)/src/libsrc/longjmp.pla \
 	cd $(BUILD) && acme --setpc 8190 -o $(abspath $@) libsrc/longjmp.a
 
 $(PLASMFILEIO_MOD): $(SRC)/plasma/fileio.pla $(PLASMLIBINC)/cmdsys.plh \
-                     $(PLASMLIBINC)/fileio.plh | $(BUILD)
-	mkdir -p $(BUILD)/inc
-	cp $(PLASMLIBINC)/cmdsys.plh $(PLASMLIBINC)/fileio.plh $(BUILD)/inc/
+                     $(PLASMLIBINC)/fileio.plh $(BUILD)/inc/cmdsys.plh \
+                     $(BUILD)/inc/fileio.plh | $(BUILD)
 	cp $< $(BUILD)/fileio.pla
 	cd $(BUILD) && $(XPLASM) -AMOW fileio.pla
 	acme --setpc 8190 -o $@ $(BUILD)/fileio.a
@@ -2520,10 +2683,9 @@ $(NASMAC_DIR)/nas.pla: $(SRC)/asm/nas.pla scripts/nas_inline.sed | $(BUILD)
 		> $(NASMAC_DIR)/nas.pla
 
 $(NAS_MOD): $(NASMAC_DIR)/nas.pla $(PLASMLIBINC)/cmdsys.plh \
-            $(PLASMLIBINC)/fileio.plh $(PLASMLIBINC)/args.plh | $(BUILD)
-	mkdir -p $(BUILD)/inc
-	cp $(PLASMLIBINC)/cmdsys.plh $(PLASMLIBINC)/fileio.plh \
-		$(PLASMLIBINC)/args.plh $(BUILD)/inc/
+            $(PLASMLIBINC)/fileio.plh $(PLASMLIBINC)/args.plh \
+            $(BUILD)/inc/cmdsys.plh $(BUILD)/inc/fileio.plh \
+            $(BUILD)/inc/args.plh | $(BUILD)
 	cp $< $(BUILD)/nas.pla
 	cd $(BUILD) && $(XPLASM) -AMOW nas.pla
 	acme --setpc 8190 -o $@ $(BUILD)/nas.a
@@ -2696,7 +2858,7 @@ nas-selfmake-image: play-image $(BUILD)/plasma.bin $(PLASMART) \
                   $(BUILD)/proshim.bin_Output.txt \
                   $(BUILD)/proshimpg.bin_Output.txt \
                   $(KERNEL_LISTINGS)
-	NAS_SELFMAKE=1 python3 $(SCRIPTS)/build_nas_librel_image.py
+	@$(call FROZEN_OR,$(BUILD)/nas-selfmake.po,NAS_SELFMAKE=1 python3 $(SCRIPTS)/build_nas_librel_image.py)
 check-nas-selfmake: nas-selfmake-image $(MCP_SUPERVISOR)
 	NAS_SELFMAKE=1 python3 $(SCRIPTS)/check_nas_librel.py $(NASSELFMAKEIMAGE)
 	python3 $(SCRIPTS)/check_nas_grow_guest.py --image $(NASSELFMAKEIMAGE)
@@ -2741,14 +2903,163 @@ check-nas-native:
 $(NAS_CUT): $(PLASCUT) $(BUILD)/plasma.bin $(PLASMART) $(PLASMARGS_MOD) \
             $(PLASMFILEIO_MOD) $(NAS_MOD)
 	python3 $(PLASCUT) --const-prefix NAS --immutable-native NAS -o $@ NAS
-$(COOKT_MOD): $(SRC)/test/plasma/cookt.pla $(PLASMLIBINC)/cmdsys.plh | $(BUILD)
-	mkdir -p $(BUILD)/inc
-	cp $(PLASMLIBINC)/cmdsys.plh $(BUILD)/inc/
+$(COOKT_MOD): $(SRC)/test/plasma/cookt.pla $(PLASMLIBINC)/cmdsys.plh \
+              $(BUILD)/inc/cmdsys.plh | $(BUILD)
 	cp $< $(BUILD)/cookt.pla
 	cd $(BUILD) && $(XPLASM) -AMOW cookt.pla
 	acme --setpc 8190 -o $@ $(BUILD)/cookt.a
 $(COOKT_CUT): $(PLASCUT) $(BUILD)/plasma.bin $(PLASMART) $(COOKT_MOD)
 	python3 $(PLASCUT) --immutable-native COOKT -o $@ COOKT
+
+# AWKNUM (docs/AWK-NOTES.md sec 11): awk's number layer on SANE. A PLASMA
+# module with native int32 and SANE-call blocks. Its asm blocks `!SOURCE
+# "vmsrc/plvmzp.inc"` (the longjmp.mod rule's copy of the VM zero page).
+AWKNUM_MOD    := $(BUILD)/awknum.mod
+AWKNUMT_MOD   := $(BUILD)/awknumt.mod
+$(BUILD)/vmsrc/plvmzp.inc: $(PLASMA)/src/vmsrc/apple/plvmzp.inc | $(BUILD)
+	mkdir -p $(BUILD)/vmsrc
+	cp $< $@
+# awk's own headers in the shared build/inc: ONE producer each, published
+# by rename, as the PLASMA headers above (SWEEP-FAST). The awk builders used
+# to cp them (and cmdsys/fileio/args) into build/inc themselves, which put
+# the -j race back: an awk rule's cp truncated build/inc/fileio.plh while
+# FILEIO's xplasm read it ("Undeclared identifier", Mac sweep of
+# land/2026-11-09 at b75fd4a4). The explicit rules beat the %.plh pattern.
+AWK_INC := $(BUILD)/inc/awknum.plh $(BUILD)/inc/awknummap.inc $(BUILD)/inc/awkc.plh
+$(AWK_INC): $(BUILD)/inc/%: $(SRC)/awk/inc/% | $(BUILD)
+	@mkdir -p $(BUILD)/inc
+	cp $< $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
+$(AWKNUM_MOD): $(SRC)/awk/awknum.pla $(BUILD)/inc/awknum.plh \
+               $(BUILD)/inc/awknummap.inc \
+               $(BUILD)/inc/cmdsys.plh $(BUILD)/inc/fileio.plh \
+               $(BUILD)/vmsrc/plvmzp.inc | $(BUILD)
+	cp $< $(BUILD)/awknum.pla
+	cd $(BUILD) && $(XPLASM) -AMOW awknum.pla
+	cd $(BUILD) && acme --setpc 8190 -o $(abspath $@) awknum.a
+# awk's cook uses its own rt (scripts/awkcook.py): the stock rt.pla with the
+# uncooked loader half cut out, because a cooked image binds every import on
+# the host (plascut) and never calls it. rt-awkx also cuts the command-line
+# builder (awk reads its own argument block); rt-awk KEEPS it for the AWKNUMT
+# test tool, which reads its arguments through ARGS. (plasm-fix moved the
+# loader's symbol table to the heap of the seed path, so no table-size
+# substitution is left; docs/AWK-NOTES.md sec 11.5 and 14.13.) nas and cookt
+# keep the stock rt (their bytes are pinned by many gates). These rts must
+# NEVER be staged for the modular `plasma` path: a real loadmod is cut out.
+PLASMART_AWK  := $(BUILD)/rt-awk.mod
+PLASMART_AWKX := $(BUILD)/rt-awkx.mod
+AWKSEED       := $(BUILD)/awkseed/build/plasma.bin
+# awk's cook is its own (scripts/awkcook.py, docs/AWK-NOTES.md sec 13): an rt with the uncooked
+# loader cut out (-1.6 KB) assembled at AWK_RT_ADDR, and a seed whose TENANT -- the top of the
+# PLASMA frame stack -- is the same address (the gap below $2000 is 3,156 B; awk's measured
+# stack need is smaller).  Every other cooked tool keeps the stock seed and rt at $2000, byte
+# for byte.  AWK_RT_ADDR is set from the MEASURED worst frame depth (sec 13).
+AWK_RT_ADDR   := 0x1800
+$(AWKSEED): $(BINSRC)/plasma.s $(BINSRC)/plasmavm.s $(BINSRC)/plasmals.s \
+            $(BINSRC)/plasmaop.s $(BINSRC)/plasmald.s $(SCRIPTS)/awkcook.py \
+            $(wildcard inc/*.equ) | $(BUILD)
+	rm -rf $(BUILD)/awkseed
+	python3 $(SCRIPTS)/awkcook.py seed $(BINSRC) $(BUILD)/awkseed $(AWK_RT_ADDR)
+	$(MERLIN32) -v1 $(BUILD)/awkseed/src/bin/plasma.s
+	@test -f $(AWKSEED) || { echo "missing awk seed"; exit 1; }
+$(PLASMART_AWK): $(SRC)/plasma/rt.pla $(SCRIPTS)/awkcook.py | $(BUILD)
+	mkdir -p $(BUILD)/rtawk
+	python3 $(SCRIPTS)/awkcook.py rt $< $(BUILD)/rtawk/rt.pla keep
+	cd $(BUILD)/rtawk && $(XPLASM) -AOW rt.pla
+	cd $(BUILD)/rtawk && acme --setpc $(shell printf '%d' $(AWK_RT_ADDR)) -o $(abspath $@) rt.a
+# awk itself reads its own argv, so its rt also drops buildcmdln (a 64-byte scratch with no bound);
+# the AWKNUMT test tool reads its arguments through ARGS and keeps it (rt-awk.mod above).
+$(PLASMART_AWKX): $(SRC)/plasma/rt.pla $(SCRIPTS)/awkcook.py | $(BUILD)
+	mkdir -p $(BUILD)/rtawkx
+	python3 $(SCRIPTS)/awkcook.py rt $< $(BUILD)/rtawkx/rt.pla
+	cd $(BUILD)/rtawkx && $(XPLASM) -AOW rt.pla
+	cd $(BUILD)/rtawkx && acme --setpc $(shell printf '%d' $(AWK_RT_ADDR)) -o $(abspath $@) rt.a
+# AWKNUM's language-card half: the parser and printf, ACME, assembled at
+# $D000. plascut appends it to every cooked image that links AWKNUM as a
+# tail blob (the heap starts over it; numinit copies it into the card).
+AWKNUM_LC     := $(BUILD)/awknumlc.bin
+$(AWKNUM_LC): $(SRC)/awk/awknumlc.acme $(BUILD)/inc/awknummap.inc \
+              $(BUILD)/vmsrc/plvmzp.inc | $(BUILD)
+	cp $< $(BUILD)/awknumlc.acme
+	cd $(BUILD) && acme -r awknumlc.rep -f plain -o $(abspath $@) awknumlc.acme
+AWKNUMT_CUT   := $(BUILD)/awknumt.cut
+$(AWKNUMT_CUT): $(PLASCUT) $(AWKSEED) $(PLASMART_AWK) \
+                $(PLASMARGS_MOD) $(PLASMFILEIO_MOD) $(AWKNUM_MOD) $(AWKNUMT_MOD) \
+                $(AWKNUM_LC)
+	python3 $(PLASCUT) --seed $(AWKSEED) --rt $(PLASMART_AWK) --rt-addr $(AWK_RT_ADDR) \
+		--immutable-native AWKNUM \
+		--tail-blob AWKNUM:LCBLOB=$(AWKNUM_LC) -o $@ AWKNUMT
+$(AWKNUMT_MOD): $(SRC)/test/awk/awknumt.pla $(BUILD)/inc/awknum.plh \
+                $(BUILD)/inc/cmdsys.plh $(BUILD)/inc/fileio.plh \
+                $(BUILD)/inc/args.plh | $(BUILD)
+	cp $< $(BUILD)/awknumt.pla
+	cd $(BUILD) && $(XPLASM) -AMOW awknumt.pla
+	cd $(BUILD) && acme --setpc 8190 -o $(abspath $@) awknumt.a
+# AWK (docs/AWK-NOTES.md sec 14): awk itself.  Two PLASMA modules built from src/awk/awk0..9.pla
+# and awkp0/awkp9.pla (scripts/awkcat.py concatenates the parts: data first): AWK, cooked with
+# AWKNUM and FILEIO into the image, and AWKP, the lexer and parser, cooked by the same plascut
+# run as an OVERLAY: relocated to OVBASE, bound to AWK, written to /usr/lib/AWKP.  The regex
+# engine (src/awk/awkre.s, assembled from the SAME liba sources the other tools link) is
+# /usr/lib/AWKRE.  All three live in the top of the window only when needed (docs/AWK-NOTES.md).
+AWK_MOD       := $(BUILD)/awk.mod
+AWKP_MOD      := $(BUILD)/awkp.mod
+AWK_PARTS     := $(wildcard $(SRC)/awk/awk[0-9].pla $(SRC)/awk/awkp[0-9].pla) $(SRC)/awk/inc/awkc.plh
+AWKRE_BIN     := $(BUILD)/awkre.bin
+AWK_CUT       := $(BUILD)/awk.cut
+AWKP_OVL      := $(BUILD)/awkp.ovl
+AWK_OVBASE    := 0xA580
+$(AWKRE_BIN): $(SRC)/awk/awkre.s $(SRC)/awk/awkre.equ $(SRC)/liba/regex.s \
+              $(SRC)/liba/regex2.s $(SRC)/liba/regexbss.s | $(BUILD)
+	$(MERLIN32) -v1 $(SRC)/awk/awkre.s
+	@test -f $@
+$(AWK_MOD): $(AWK_PARTS) $(SCRIPTS)/awkcat.py $(BUILD)/inc/awknum.plh \
+            $(BUILD)/vmsrc/plvmzp.inc \
+            $(BUILD)/inc/awkc.plh \
+            $(BUILD)/inc/cmdsys.plh $(BUILD)/inc/fileio.plh | $(BUILD)
+	python3 $(SCRIPTS)/awkcat.py main $(SRC)/awk $(BUILD)/awk.pla
+	cd $(BUILD) && $(XPLASM) -AMOW awk.pla
+	cd $(BUILD) && acme --setpc 8190 -o $(abspath $@) awk.a
+$(AWKP_MOD): $(AWK_PARTS) $(SCRIPTS)/awkcat.py $(BUILD)/inc/awknum.plh \
+            $(BUILD)/vmsrc/plvmzp.inc \
+             $(BUILD)/inc/awkc.plh \
+             $(BUILD)/inc/cmdsys.plh $(BUILD)/inc/fileio.plh | $(BUILD)
+	python3 $(SCRIPTS)/awkcat.py ovl $(SRC)/awk $(BUILD)/awkp.pla
+	cd $(BUILD) && $(XPLASM) -AMOW awkp.pla
+	cd $(BUILD) && acme --setpc 8190 -o $(abspath $@) awkp.a
+$(AWK_CUT): $(PLASCUT) $(AWKSEED) $(PLASMART_AWKX) $(PLASMFILEIO_MOD) $(AWKNUM_MOD) \
+            $(AWK_MOD) $(AWKP_MOD) $(AWKNUM_LC)
+	python3 $(PLASCUT) --seed $(AWKSEED) --rt $(PLASMART_AWKX) --rt-addr $(AWK_RT_ADDR) \
+		--immutable-native AWKNUM --immutable-native AWK \
+		--tail-blob AWKNUM:LCBLOB=$(AWKNUM_LC) \
+		--overlay AWKP:$(AWK_OVBASE):PROGRAM:$(AWKP_OVL) -o $@ AWK
+$(AWKP_OVL): $(AWK_CUT)
+	@test -f $@
+# awk-image is a FROZEN image like demo-*: built once by the sweep's pre-build, a no-op for the
+# length of the sweep (FROZEN_OR), sha256-checked at exit.  Four sweep gates copy it.
+awk-image: play-image $(AWK_CUT) $(AWKP_OVL) $(AWKRE_BIN)
+	@$(call FROZEN_OR,$(BUILD)/awk.po,python3 $(SCRIPTS)/build_awk_image.py)
+# check-awk: awk against Kernighan's awk 20200816 (/usr/bin/awk), every case byte-compared; the
+# depth rows and the teeth are in the gate (docs/AWK-NOTES.md sec 14)
+check-awk: awk-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_awk.py
+# check-awk-open: how awk opens files, on the machine -- read and append intent, `print >` on a
+# typed, locked or FIFO file, a reader beside a writer (rows the differential cannot hold)
+check-awk-open: awk-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_awk_open.py
+# check-posixawk: the POSIX awk constructs this awk refuses, HELD RED (docs/POSIX-GAPS.md sec 2):
+# each must stay refused with status 2; one that starts passing, or fails another way, is an error
+check-posixawk: awk-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_posixawk.py
+# check-awk-teeth: every defect class the gate claims to catch is introduced and must go red
+check-awk-teeth: awk-image
+	python3 $(SCRIPTS)/teeth_awk.py
+# check-awk-oracle: the recorded oracle (scripts/awk_oracle_cache.json) is exactly Kernighan's awk's answers
+# for the awk corpus. Host only. Where the live awk is not Kernighan's (the box has mawk) it checks the
+# self-test and says the cache was not re-verified
+check-awk-oracle:
+	python3 $(SCRIPTS)/awk_oracle_record.py --verify
+# check-awk-nolib: awk never links liba (its stdio owns the $C083 side segment E uses)
+check-awk-nolib: $(AWK_MOD) $(AWKP_MOD) $(AWKRE_BIN)
+	python3 $(SCRIPTS)/check_awk_nolib.py --selftest
 # FULLDISK (docs/FULLDISK.md, SITE.md D2): the release disk with all the
 # fruit -- play.po's tree on a 65,535-block volume, plus the native
 # toolchain, /usr/inc, /usr/lib/LIBA, /usr/src/maux with its MAKEFILE,
@@ -2809,7 +3120,7 @@ $(HELLOPLA_CUT): $(PLASCUT) $(BUILD)/plasma.bin $(PLASMART) $(HELLOPLA_DIR)/hell
 # nas runs in the emulator only in the test tier; the build tier takes the
 # LIBA objects from pinned/liba (docs/DEPS-TIER.md).
 FULL_IMAGE_EMU := $(if $(filter build,$(MAUX_TIER)),,$(MCP_SUPERVISOR))
-full-image: play-image $(PLASM_CUT) $(NAS_CUT) $(HELLOPLA_CUT) $(BUILD)/plasma.bin $(PLASMART) \
+full-image: play-image $(PLASM_CUT) $(NAS_CUT) $(AWK_CUT) $(AWKP_OVL) $(AWKRE_BIN) $(HELLOPLA_CUT) $(BUILD)/plasma.bin $(PLASMART) \
             $(PLASMARGS_MOD) $(PLASMFILEIO_MOD) $(PLASMLONGJMP_MOD) $(NAS_MOD) \
             $(BUILD)/ld.bin $(BUILD)/make.bin $(UTIL_BINS) \
             $(BUILD)/plasma.bin_Output.txt \
@@ -2818,10 +3129,10 @@ full-image: play-image $(PLASM_CUT) $(NAS_CUT) $(HELLOPLA_CUT) $(BUILD)/plasma.b
             $(KERNEL_LISTINGS) $(wildcard examples/*/*) \
             $(SRC)/plasma/inc/cmdsys.plh \
             $(wildcard fixtures/*.md fixtures/*/*) $(FULL_IMAGE_EMU)
-	python3 $(SCRIPTS)/build_full_image.py
-# play-image is named directly so sweep_par.sh puts this gate in the
-# serial play.po lane: full.po is built FROM play.po, which a gate in
-# that lane may be booting write-through at the same moment.
+	@$(call FROZEN_OR,$(BUILD)/full.po,python3 $(SCRIPTS)/build_full_image.py)
+# play-image is named because full.po is built FROM play.po. (It once
+# also put the gate in sweep_par.sh's serial play.po lane; the lane is
+# retired -- the sweep freezes both images instead, SWEEP-PLAYSPLIT.)
 check-full: play-image full-image $(MCP_SUPERVISOR)
 	python3 $(SCRIPTS)/check_full.py $(FULLIMAGE)
 
@@ -2830,8 +3141,7 @@ check-full: play-image full-image $(MCP_SUPERVISOR)
 # lesson, and the settled session of each written to
 # build/examples/<lesson>/session.txt, which site/build.py includes in the
 # lesson page. play-image is named for the same reason as check-full:
-# full.po is composed from play.po, so the gate belongs in the serial
-# play.po lane.
+# full.po is composed from play.po.
 #
 # check-examples is the ONLY writer of the sessions. `make site` and
 # `make check-site` read what is there and never run the emulator: a lesson
@@ -2852,7 +3162,7 @@ check-plasm-full: play-image full-image $(MCP_SUPERVISOR)
 # The LIBA half of the pins (docs/DEPS-TIER.md): boots nas FRESH, bypassing
 # build/full-liba, and requires every /usr/lib/LIBA object to equal
 # pinned/liba. play-image is named for the same reason as check-full: it
-# composes from play.po, so it belongs in the serial play.po lane.
+# composes from play.po.
 check-liba-pins: play-image full-image $(MCP_SUPERVISOR)
 	python3 $(SCRIPTS)/build_full_image.py --check-pins
 
@@ -2872,10 +3182,28 @@ plascut-image: play-image $(NAS_CUT) $(COOKT_CUT) $(BUILD)/plasma.bin \
                $(NASREF_BIN) $(NASSTRESSREF_BIN)
 	python3 $(SCRIPTS)/build_plascut_image.py
 .PHONY: check-plascut-host
-check-plascut-host: $(NAS_CUT) $(COOKT_CUT)
+check-plascut-host: $(NAS_CUT) $(COOKT_CUT) $(AWKNUMT_CUT)
 	python3 $(SCRIPTS)/check_plascut_host.py
 check-plascut: plascut-image check-plascut-host $(MCP_SUPERVISOR)
 	python3 $(SCRIPTS)/check_plascut.py $(PLASCUTIMAGE)
+
+# check-awknum (docs/AWK-NOTES.md sec 11): awk's number layer on Apple's
+# SANE. awknum-image is play.po (which carries /usr/lib/SANE) plus the
+# cooked AWKNUMT driver; the gate fuzzes the machine against host IEEE
+# binary64 and proves its teeth red. The gate is OUT of the sweep (about 50
+# minutes; scripts/long_gates.json declares it and `make preflight` holds its
+# evidence), so awknum-image is NOT a frozen image: it has one consumer and
+# is built by that consumer's own make, atomically (imglock).
+awknum-image: play-image $(AWKNUMT_CUT)
+	python3 $(SCRIPTS)/build_awknum_image.py
+check-awknum: awknum-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_awknum.py
+# check-awknum-static: the host-only part of the long gate, IN the sweep: P0 (SANE.bin's hash and the
+# SANE bytes on play.po) and --lint (the teeth and variants build only into private directories,
+# never through awknum-image).  The long gate itself is declared in scripts/long_gates.json.
+check-awknum-static: play-image
+	python3 $(SCRIPTS)/check_awknum.py --only p0
+	python3 $(SCRIPTS)/check_awknum.py --lint
 
 # docs/AS-PROFILE.md: nas-vs-as per-line assembly THROUGHPUT
 # measurement on verilogapple -- does a better-architected assembler in
@@ -3289,8 +3617,11 @@ check-e2e-term: play-image $(MCP_SUPERVISOR)
 # static pattern rule builds them from the files in site/demos/, and
 # check-demos is all of them. Every demo mounts its own copy-on-write
 # copy of play.po (boot() passes copy:true), so none writes the shared
-# image; naming play-image puts them in sweep_par's serial play lane,
-# which costs seconds.
+# image. (They used to sit in sweep_par's serial play.po lane on the
+# belief that this cost seconds; the demo lane cost 283 s. The lane is
+# gone: SWEEP-PLAYSPLIT.) CHECK_ALL_SEQ lists the 17 check-demo-NAME
+# gates, not check-demos, so each is its own pool entry; check-demos
+# stays as the human target.
 #
 # check-recorder is the recorder's own gate: record mode with
 # --no-encode, so it needs no ffmpeg and runs on the box. `make demos`
@@ -3321,20 +3652,19 @@ DEMO_IMAGES := demo-unpack-image demo-loop-image demo-fed-image \
 .PHONY: $(DEMO_IMAGES)
 demo-unpack-image: play-image fixtures/asimov/VBLSET.SHK \
                    $(SCRIPTS)/build_demo_images.py $(SCRIPTS)/imglock.py
-	python3 $(SCRIPTS)/build_demo_images.py unpack
+	@$(call FROZEN_OR,$(BUILD)/demo-unpack.po,python3 $(SCRIPTS)/build_demo_images.py unpack)
 demo-loop-image: play-image $(SCRIPTS)/build_demo_images.py \
                  $(SCRIPTS)/loop_fix.py $(SCRIPTS)/imglock.py
-	python3 $(SCRIPTS)/build_demo_images.py loop
+	@$(call FROZEN_OR,$(BUILD)/demo-loop.po,python3 $(SCRIPTS)/build_demo_images.py loop)
 demo-ddshrink-image: play-image $(BUILD)/dd.bin fixtures/gem/DEMOPROG.SDK \
                      $(SCRIPTS)/build_demo_images.py $(SCRIPTS)/imglock.py
-	python3 $(SCRIPTS)/build_demo_images.py ddshrink
+	@$(call FROZEN_OR,$(BUILD)/demo-ddshrink.po,python3 $(SCRIPTS)/build_demo_images.py ddshrink)
 demo-fed-image: play-image $(wildcard fixtures/federalist/NO.*) \
                 $(SCRIPTS)/build_demo_images.py $(SCRIPTS)/imglock.py
-	python3 $(SCRIPTS)/build_demo_images.py fed
+	@$(call FROZEN_OR,$(BUILD)/demo-fed.po,python3 $(SCRIPTS)/build_demo_images.py fed)
 
 # play-image stays named DIRECTLY on check-demos and on every
-# check-demo-NAME: sweep_par.sh (the playgates awk) keys on it to keep
-# them in the serial play.po lane.
+# check-demo-NAME: the demo images are built FROM play.po.
 # hello (W15) films on the release disk, which has nas, ld, make and
 # liba: full.po, built from play.po (hence play-image stays named). It
 # uses none of the demo-*-image additions, so it does not wait for them.
@@ -3480,7 +3810,7 @@ check-posixsed: play-image $(MCP_SUPERVISOR)
 # only `expr`, or a ProDOS path with no host analogue) the expectation
 # is hand-authored straight from the XCU spec text instead (`hand=` on
 # the case, always with a `reason`). KNOWN_GAPS is a named, expected-red
-# ledger (grep -E/-F/-f/multi -e, mkdir -m, expr's `:` and `()`, cat's
+# ledger (mkdir -m, expr's `:` and `()`, cat's
 # -u and '-', head's -c) -- exit 0 requires every OTHER case to pass
 # AND every KNOWN_GAPS case to still fail; a gap that starts passing is
 # reported as an error, not silently absorbed.
@@ -3496,10 +3826,12 @@ check-posixutil: play-image $(MCP_SUPERVISOR)
 # fetches the four files (BSD/MIT-licensed test data; vendor/ is
 # gitignored, same as the ProDOS and Merlin images).
 FOWLER_DIR   := vendor/fowler
-FOWLER_GO    := https://raw.githubusercontent.com/golang/go/master/src/regexp/testdata
-FOWLER_TCL   := https://raw.githubusercontent.com/tcltk/tcl/main/tests
 FOWLER_FILES := $(FOWLER_DIR)/basic.dat $(FOWLER_DIR)/nullsubexpr.dat \
                 $(FOWLER_DIR)/repetition.dat $(FOWLER_DIR)/reg.test
+# The fetch goes through scripts/check_corpus_pins.py: each file comes from an IMMUTABLE commit
+# named in dependencies.lock.json (`corpora`) and is kept only if its sha256 matches. It used to
+# curl the tip of golang/go master and tcltk/tcl main; Tcl's reg.test moved five times in five
+# days, so a score could change with no change here. `make check-corpus-pins` holds this.
 # vendor-ftn: Apple's own File Type Notes, the reference for what every
 # ProDOS file type and auxiliary type MEANS. Fetched rather than
 # committed -- it is 532 KB of OCR and vendor/ is ignored.
@@ -3518,13 +3850,27 @@ $(FTN_DIR)/filetypenotes.txt:
 
 vendor-fowler: $(FOWLER_FILES)
 $(FOWLER_DIR)/%.dat:
-	@mkdir -p $(FOWLER_DIR)
-	curl -sSfL -o $@ $(FOWLER_GO)/$*.dat
+	python3 $(SCRIPTS)/check_corpus_pins.py --fetch $@
 $(FOWLER_DIR)/reg.test:
-	@mkdir -p $(FOWLER_DIR)
-	curl -sSfL -o $@ $(FOWLER_TCL)/reg.test
+	python3 $(SCRIPTS)/check_corpus_pins.py --fetch $@
+# check-corpus-pins: the corpora are pinned to full commits + sha256, the recipes fetch through the
+# pinned fetcher, and any vendored copy has the pinned hash. Host-only, with its own teeth.
+check-corpus-pins:
+	python3 $(SCRIPTS)/check_corpus_pins.py
 check-fowler: play-image $(MCP_SUPERVISOR) $(FOWLER_FILES)
 	python3 $(SCRIPTS)/check_fowler.py $(PLAYIMAGE)
+# check-awk-fowler: the same corpus's ERE rows, run through awk ITSELF (its own front end and
+# engine), each byte-compared with the host awk; rows awk refuses are declared in
+# scripts/awk_fowler_refused.txt and counted. Its own lane, not rows of check-awk: it needs the
+# fetched vendor/fowler and adds ~30 boot groups (docs/AWK-LAND-NOTES.md)
+check-awk-fowler: awk-image $(MCP_SUPERVISOR) $(FOWLER_FILES)
+	python3 $(SCRIPTS)/check_awk_fowler.py
+# record-awk-fowler: run the lane on the machine and WRITE scripts/awk_fowler_refused.txt (the declared
+# refused set); refuses to write if any row differs from the oracle. Once, then review the diff
+record-awk-fowler: awk-image $(MCP_SUPERVISOR) $(FOWLER_FILES)
+	python3 $(SCRIPTS)/check_awk_fowler.py --record
+# the teeth name Fowler rows by content, so they need the corpus too (defined here, after FOWLER_FILES)
+check-awk-teeth: $(FOWLER_FILES)
 
 # The POSIX scoreboard (`make check-posix`, scripts/posix_scoreboard.py):
 # runs EVERY conformance suite -- check-posixutil, check-posixsed (gates),
@@ -3837,7 +4183,13 @@ check-ascore-process: ascore-process-image $(MCP_SUPERVISOR)
 # --build-image flag calls that script's build() function directly with
 # variant='warm' instead -- same underlying machinery, no edit to that
 # file. `ld` keeps embedding the `process` artifacts above, unchanged.
-ascore-warm-image:
+# SWEEP-FAST F1: the objects come first. Their rule (below) stages and
+# boots THIS SAME build/ascore-warm.po, so a phony image producer and the
+# object rule running at once under `make -j` was two writers of one
+# mapped image (SIGBUS). As a prerequisite, the objects are built (once) and
+# THEN this recipe re-stages the image fresh for the gate, exactly as the
+# serial build always did.
+ascore-warm-image: $(BUILD)/ascore-warm-as.obj $(BUILD)/ascore-warm-bank1.obj
 	python3 $(SCRIPTS)/check_ascore.py --variant warm --build-image
 
 # The warm core's own gate: same (d) divergence audit and real-Merlin
@@ -3926,10 +4278,12 @@ ifeq ($(MAUX_TIER),build)
 $(BUILD)/ascore-process-as.obj $(BUILD)/ascore-process-bank1.obj:
 	@echo "$@ needs the test tier (real Merlin in verilogapple); this tree was bootstrapped with TIER=build. check-dialect and check-stagebin are test-tier gates."; exit 2
 else
-$(BUILD)/ascore-process-as.obj $(BUILD)/ascore-process-bank1.obj: \
-                  $(SRC)/merlin/patches.py \
+ASCORE_PROC_DEPS = $(SRC)/merlin/patches.py \
                   $(SCRIPTS)/build_ascore_image.py \
-                  $(SCRIPTS)/check_ascore.py | $(BUILD)
+                  $(SCRIPTS)/check_ascore.py
+$(BUILD)/ascore-process-as.obj $(BUILD)/ascore-process-bank1.obj: $(ASCORE_PROC_DEPS)
+$(BUILD)/ascore-process-as% $(BUILD)/ascore-process-bank1%: $(ASCORE_PROC_DEPS) | $(BUILD)
+	@test "$*" = .obj || { echo "no recipe for stem $* (only the process .obj pair is built here)"; exit 1; }
 	python3 $(SCRIPTS)/build_ascore_image.py --variant process
 	python3 $(SCRIPTS)/check_ascore.py --variant process
 endif
@@ -3950,23 +4304,22 @@ $(BUILD)/ascore-warm-%.obj: pinned/ascore-warm-%.obj \
                   dependencies.lock.json $(SCRIPTS)/pinned.py | $(BUILD)
 	python3 $(SCRIPTS)/pinned.py copy build/ascore-warm-$*.obj
 else
-$(BUILD)/ascore-warm-as.obj $(BUILD)/ascore-warm-bank1.obj: \
-                  $(SRC)/merlin/patches.py \
+# SWEEP-FAST F1: ONE recipe, TWO objects, so the multi-target PATTERN form
+# (see the proshim block): `ascore-warm-as%` and `ascore-warm-bank1%` share
+# the stem `.obj`, and the recipe runs once for the pair under -j.
+# Written as the explicit two-target rule this was a race: the recipe
+# staged build/ascore-warm.po and booted real Merlin on it twice at once,
+# and the loser took SIGBUS on the mapped image (make Error 135).
+ASCORE_WARM_DEPS = $(SRC)/merlin/patches.py \
                   $(SCRIPTS)/build_ascore_image.py \
-                  $(SCRIPTS)/check_ascore.py | $(BUILD)
+                  $(SCRIPTS)/check_ascore.py
+$(BUILD)/ascore-warm-as.obj $(BUILD)/ascore-warm-bank1.obj: $(ASCORE_WARM_DEPS)
+$(BUILD)/ascore-warm-as% $(BUILD)/ascore-warm-bank1%: $(ASCORE_WARM_DEPS) | $(BUILD)
+	@test "$*" = .obj || { echo "no recipe for stem $* (only the warm .obj pair is built here)"; exit 1; }
 	python3 $(SCRIPTS)/check_ascore.py --variant warm --build-image
 	python3 $(SCRIPTS)/check_ascore.py --variant warm
 endif
 
-$(BUILD)/as.bin $(BUILD)/as.bin_Output.txt: $(BINSRC)/as.s \
-                  $(BINSRC)/asboot.s $(BINSRC)/asxform.s \
-                  $(BINSRC)/asdiag.s $(LIBA_SRCS) $(MEMMAP_ALL) \
-                  $(SYSCALL_ALL) $(BUILD)/as-stubs.bin \
-                  $(BUILD)/ascore-warm-as.obj \
-                  $(BUILD)/ascore-warm-bank1.obj | $(BUILD)
-	$(MERLIN32) -v1 $(BINSRC)/as.s
-	@rm -f $(BINSRC)/_FileInformation.txt
-	@test -f $@ || { echo "missing $@"; exit 1; }
 
 $(BUILD)/asmodtest.bin: $(SRC)/test/asmodtest.s | $(BUILD)
 	cd $(SRC)/test && $(MERLIN32) asmodtest.s
@@ -4152,7 +4505,7 @@ maux-src-image:
 # The target still runs by hand on the leanest kernel manifest (DUAL =
 # pipewraptest.s).
 check-dual: merlin-src-image maux-src-image
-	cd $(SRC)/test && merlin32 pipewraptest.s >/dev/null && rm -f _FileInformation.txt
+	cd $(SRC)/test && $(MERLIN32) pipewraptest.s >/dev/null && rm -f _FileInformation.txt
 	python3 $(SCRIPTS)/check_dual.py
 
 # Task #7, the other half: the dialect INTERSECTION enforced statically
@@ -4240,16 +4593,16 @@ check-strip:
 #: variable may name a target that does not exist), gates.mk carries
 #: the recipes and sets MAUX_RIG, and a tree without gates.mk drops
 #: them from the sweep instead of failing on a missing script.
-CHECK_ALL_SEQ = check-deps check-deps-selftest check-sweep-par check-modules check-kbss check-ascii check-doctruth check-publish check-host-sweep check-plasma-examples check-teeth-patterns check-lc check-man-image check-poison check-altzp check-memmap check-boot check-probe \
+CHECK_ALL_SEQ = check-deps check-deps-selftest check-sweep-par check-modules check-kbss check-ascii check-doctruth check-corpus-pins check-egrep-ref check-egrep-zp check-publish check-host-sweep check-plasma-examples check-teeth-patterns check-lc check-man-image check-poison check-altzp check-memmap check-boot check-probe \
                     check-sched check-syscall check-bankcopy check-userland \
                     check-process check-fileprocess check-mli check-apple2ts check-catread \
                     check-pipewrap check-bufio check-lc-prodos check-lcbank check-kseg check-init check-issue check-lazyvc check-lazyinval check-lsbig check-shutdown check-bye check-oftbye check-ramdis check-ramworks-reset check-rambye check-chtyp check-encoding check-nulib2 check-tenant \
                     check-sh check-shlang check-env check-cmdword \
-                    check-ed check-ex check-iobuf check-ibf-ceiling check-openro check-openro-k check-wake check-sleep check-wait check-reset check-truefalse check-play check-v1-system check-rel \
+                    check-ed check-ex check-iobuf check-ibf-ceiling check-openro check-openro-k check-wake check-sleep check-kbstore check-wait check-pipeharden check-fifo check-fifo-u check-reset check-truefalse check-play check-v1-system check-rel \
                     check-ultraterm check-play80 check-play80n check-ut-bold check-more check-spawnfail check-vc \
                     check-vi check-vi-bang check-vi-alt check-ildl check-vt102 check-intr check-typeahead check-shedit check-tabcomp check-dirtyram check-masked check-switch-writers check-jobctl-a check-jobctl-b \
                     check-jobctl-c check-jobctl-e \
-                    check-proshim check-mlival check-dd check-partition check-devblk check-floppy check-devfs check-mount check-exec check-brk check-ps check-devpath check-shfd check-shprefix check-shnlvar check-shforeign check-shmlquote check-shexecloop check-shseq check-openrw check-openrw2 check-openrw2-k check-oappend check-oappend-sh check-open-census check-encoding-census check-loop check-lseg check-df check-unpack check-bpatch check-plasma check-plasm check-nas check-nas-rel check-nas-real check-nas-librel check-idle check-plascut \
+                    check-proshim check-mlival check-dd check-partition check-devblk check-floppy check-devfs check-mount check-exec check-brk check-ps check-devpath check-shfd check-shprefix check-shnlvar check-shforeign check-shmlquote check-shexecloop check-shseq check-openrw check-openrw2 check-openrw2-k check-oappend check-oappend-sh check-open-census check-encoding-census check-loop check-lseg check-ffstamp check-bseg-static check-ffpage check-bseg check-df check-unpack check-bpatch check-plasma check-plasm check-nas check-nas-rel check-nas-real check-nas-librel check-idle check-plascut check-awknum-static check-awk-nolib check-awk check-awk-oracle check-awk-open check-posixawk check-awk-fowler check-egrep check-egrep-lines check-egrep-limits check-egrep-stack check-egrep-vectors check-grep-handoff \
                     check-glob \
                     check-argv check-fdact check-asmspike check-merlin check-ascore \
                     check-string \
@@ -4269,7 +4622,7 @@ CHECK_ALL_SEQ = check-deps check-deps-selftest check-sweep-par check-modules che
                     check-e2e-fs-host check-e2e-fs \
                     check-e2e-term \
                     check-ser check-tip check-tip-vim check-release-pack \
-                    check-demos check-recorder \
+                    $(DEMO_GATES) check-recorder \
                     check-prodos-version check-volname
 
 CHECK_RIG_TARGETS = \
@@ -4281,7 +4634,7 @@ CHECK_RIG_TARGETS = \
                     check-lazyvc check-lazyinval check-shutdown check-bye \
                     check-oftbye check-ramdis check-ramworks-reset \
                     check-rambye check-tenant check-ibf-ceiling check-wake \
-                    check-sleep check-wait check-reset check-ultraterm \
+                    check-sleep check-kbstore check-wait check-pipeharden check-fifo check-fifo-u check-reset check-ultraterm \
                     check-play80 check-play80n check-ut-bold check-vc \
                     check-ildl check-vt102 check-intr check-typeahead \
                     check-dirtyram check-masked check-switch-writers \
@@ -4365,15 +4718,16 @@ preflight:
 	@if [ -n "$$(git status --porcelain)" ]; then \
 	  echo "preflight: the working tree has uncommitted changes (tracked, or untracked and not ignored). rsync ships the tree, so commit first:"; \
 	  git --no-pager status --short | head -20; exit 1; fi
-	@$(MAKE) --no-print-directory play-image
+	@env -u MAUX_SWEEP_FROZEN -u MAUX_FROZEN_IMAGES $(MAKE) --no-print-directory play-image
 	python3 $(SCRIPTS)/kledger.py --image MAUXPLAY --write docs/KLEDGER-TABLE.md
 	@if [ -n "$$(git status --porcelain -- docs/KLEDGER-TABLE.md)" ]; then \
 	  echo "preflight: regenerate and commit docs/KLEDGER-TABLE.md (the table in HEAD is stale; 'make kledger' just rewrote it)"; \
 	  git --no-pager diff --stat -- docs/KLEDGER-TABLE.md; exit 1; fi
-	@$(MAKE) --no-print-directory check-kledger check-encoding check-modules check-dialect check-ascii check-doctruth check-publish check-host-sweep check-kbss check-teeth-lib check-sessions-fresh
-	@$(MAKE) --no-print-directory $$(python3 $(SCRIPTS)/check_kernel_images.py --targets)
-	@$(MAKE) --no-print-directory check-kernel-images
-	@echo "preflight: PASS (kledger, encoding, modules, dialect, ascii, doctruth, publish, host-sweep, kbss, teeth-lib, sessions-fresh, kernel-images)"
+	@env -u MAUX_SWEEP_FROZEN -u MAUX_FROZEN_IMAGES $(MAKE) --no-print-directory check-kledger check-encoding check-modules check-dialect check-ascii check-doctruth check-publish check-host-sweep check-kbss check-teeth-lib check-sessions-fresh
+	@env -u MAUX_SWEEP_FROZEN -u MAUX_FROZEN_IMAGES $(MAKE) --no-print-directory $$(python3 $(SCRIPTS)/check_kernel_images.py --targets)
+	@env -u MAUX_SWEEP_FROZEN -u MAUX_FROZEN_IMAGES $(MAKE) --no-print-directory check-kernel-images
+	python3 $(SCRIPTS)/long_gates.py preflight
+	@echo "preflight: PASS (kledger, encoding, modules, dialect, ascii, doctruth, publish, host-sweep, kbss, teeth-lib, sessions-fresh, kernel-images, long-gates)"
 check-all-cross-par: preflight
 
 # `make check-all-cross` -- historically this was check-all minus the three
@@ -4443,8 +4797,10 @@ CHECK_CROSS_TARGETS = $(CHECK_ALL_TARGETS)
 # reported the pointer file's own contents as a local-path leak (first
 # box run of the gate, 2026-10-29, its only red). The fallback is gone
 # and the gate now refuses to guess. Nothing is lost by excluding it:
-# it is in `make preflight`, which box_gate.sh runs on the Mac BEFORE
-# it syncs, so every box sweep has already passed it.
+# it is in `make preflight`, which box_gate.sh runs on the Mac (before
+# the sync for the serial loop and BOX_DETACH; beside the sweep, with a
+# tree-identity check that kills a sweep of an unverified tree, for the
+# parallel sweep), so every box sweep has passed it.
 CHECK_BOX_TARGETS = $(filter-out check-deps check-boot check-e2e check-e2e-fs check-posixutil check-publish,$(CHECK_CROSS_TARGETS))
 
 check-all-cross: SWEEP_TARGETS = $(CHECK_CROSS_TARGETS)
@@ -4453,8 +4809,23 @@ check-all-box: SWEEP_TARGETS = $(CHECK_BOX_TARGETS)
 check-all-box: SWEEP_DONE = all box gates green (check-boot/check-e2e/check-e2e-fs/check-posixutil/check-publish: run on the Mac)
 # Parallel sweeps: the same target lists, N gates in flight (see
 # scripts/sweep_par.sh's header for what made this safe). J defaults
-# to 4; the box has 16 cores and 8 GB, and each gate is one emulator.
-J ?= 4
+# to 6 (measured below); the box has 16 cores and 8 GB, and each gate is
+# one emulator.
+# J measured 2026-11-07 (SWEEP-PLAYSPLIT D7), box, 200 gates, one SHA,
+# sweep_par wall: J=4 564 s, J=6 561 s, J=8 565 s (all 200 PASS); a
+# reversed-order J=4 sweep: 597 s. The floor then was the serial group
+# check-nas-selfmake-image + check-nas-selfmake (~564 s), not the pool,
+# so J past 4 bought nothing: J=4.
+# RE-MEASURED 2026-11-07 (SWEEP-FAST F4, which retired that group), same
+# box, 200 gates, one SHA, sweep_par wall, all 200 PASS: J=4 562 s,
+# J=6 484 s, J=8 488 s. The pool is the critical path now (every ordinary
+# gate is done and the last few demos are still queued behind four slots);
+# the floor is the check-nas-librel lane (~500 s on its own), reached at
+# J=6. Smallest J within 10% of the fastest green: 6. J=4 is 15% off the
+# floor. (J=4 was a fresh-tree sweep, J=6 and J=8 warm re-sweeps of the
+# next tree; the pre-build is outside this figure and the gate wall does not
+# depend on it.) Do not exceed 8 without a new measurement.
+J ?= 6
 check-all-box-par: SWEEP_TARGETS = $(CHECK_BOX_TARGETS)
 check-all-cross-par: SWEEP_TARGETS = $(CHECK_CROSS_TARGETS)
 # SWEEP_SH: the parallel driver needs a POSIX shell that word-splits AND is
@@ -4471,11 +4842,12 @@ check-all-cross-par: SWEEP_TARGETS = $(CHECK_CROSS_TARGETS)
 SWEEP_SH ?= bash
 check-all-box-par check-all-cross-par:
 	@$(if $(MAUX_RIG),:,echo "note: gates.mk is not in this tree, so $(words $(CHECK_RIG_TARGETS)) engine gates are not in this sweep -- see HACKING.md")
-	@MAUX_SWEEP=1 CHECKLOGDIR=$(CHECKLOGDIR) $(SWEEP_SH) scripts/sweep_par.sh $(J) $(SWEEP_TARGETS)
+	@env -u MAUX_SWEEP_FROZEN -u MAUX_FROZEN_IMAGES MAUX_SWEEP=1 CHECKLOGDIR=$(CHECKLOGDIR) $(SWEEP_SH) scripts/sweep_par.sh $(J) $(SWEEP_TARGETS)
 
 check-all-cross check-all-box:
 	@$(if $(MAUX_RIG),:,echo "note: gates.mk is not in this tree, so $(words $(CHECK_RIG_TARGETS)) engine gates are not in this sweep -- see HACKING.md")
 	@mkdir -p $(CHECKLOGDIR); fail=""; \
+	unset MAUX_SWEEP_FROZEN MAUX_FROZEN_IMAGES; \
 	for t in $(SWEEP_TARGETS); do \
 	  printf '%-24s ' "$$t"; \
 	  if MAUX_SWEEP=1 $(MAKE) -s $$t >$(CHECKLOGDIR)/$$t.log 2>&1; then \
@@ -4491,6 +4863,7 @@ check-all-cross check-all-box:
 check-all:
 	@$(if $(MAUX_RIG),:,echo "note: gates.mk is not in this tree, so $(words $(CHECK_RIG_TARGETS)) engine gates are not in this sweep -- see HACKING.md")
 	@mkdir -p $(CHECKLOGDIR); fail=""; \
+	unset MAUX_SWEEP_FROZEN MAUX_FROZEN_IMAGES; \
 	for t in $(CHECK_ALL_TARGETS); do \
 	  printf '%-24s ' "$$t"; \
 	  if MAUX_SWEEP=1 $(MAKE) -s $$t >$(CHECKLOGDIR)/$$t.log 2>&1; then \
@@ -4553,7 +4926,13 @@ endif
 release-version-check:
 	@test -n "$(VERSION)" || { echo "usage: make release VERSION=X.Y.Z[-suffix]   or   make release-candidate VERSION=X.Y.Z"; exit 2; }
 
-release: release-version-check verify-remote check-release-image
+# release-long-gates: the long out-of-sweep gates (scripts/long_gates.json) must have current
+# evidence; first, so the refusal arrives in seconds, not after verify-remote and check-release-image.
+# build_release.py holds the same rule again (strict: any differing trigger path refuses).
+release-long-gates:
+	python3 $(SCRIPTS)/long_gates.py release
+
+release: release-long-gates release-version-check verify-remote check-release-image
 	python3 $(SCRIPTS)/build_release.py --version "$(VERSION)" \
 		--image "$(FULLIMAGE)" --output-root "$(DIST)"
 
@@ -4562,7 +4941,7 @@ release: release-version-check verify-remote check-release-image
 # true, "tag": null, so it cannot be mistaken for the release. Every other
 # step and check is the release path's; `make release` on an untagged HEAD
 # still refuses (check-release-pack holds both). RC-1 uses this.
-release-candidate: release-version-check verify-remote check-release-image
+release-candidate: release-long-gates release-version-check verify-remote check-release-image
 	python3 $(SCRIPTS)/build_release.py --version "$(VERSION)" --candidate \
 		--image "$(FULLIMAGE)" --output-root "$(DIST)"
 
@@ -4626,7 +5005,7 @@ public-tree:
 	@# gates.mk's own header cites docs/PUBLISH-RIG-CUT.md, which does not
 	@# ship. Shown both ways. The backstop costs one stat and covers the case
 	@# where some future edit removes that citation too.
-	@echo "public-tree: next, in that directory: make vendor-prodos vendor-merlin"
+	@echo "public-tree: next, in that directory: make vendor-prodos vendor-merlin vendor-fowler"
 	@echo "public-tree:                          make image play-image check-all-host"
 
 # ---------------------------------------------------------------------------
@@ -4665,16 +5044,16 @@ public-tree:
 # error where it expected a test result.
 CHECK_HOST_TARGETS = \
                     check-deps check-deps-selftest check-sweep-par \
-                    check-modules check-kbss check-ascii check-doctruth \
+                    check-modules check-kbss check-ascii check-doctruth check-corpus-pins check-egrep-ref check-egrep-zp check-awk-oracle check-awknum-static \
                     check-encoding-census check-publish \
                     check-host-sweep check-teeth-patterns check-lc \
                     check-man-image \
                     check-poison check-altzp check-memmap check-userland \
-                    check-open-census check-lseg check-dialect \
+                    check-open-census check-lseg check-ffstamp check-bseg-static check-dialect \
                     check-stagebin check-strip check-e2e-host \
                     check-writefail-host check-dirfull-host \
                     check-nas-selfmake-image \
-                    check-kledger check-e2e-fs-host check-release-pack
+                    check-kledger check-e2e-fs-host check-release-pack check-awk-nolib
 
 check-host-sweep:
 	python3 $(SCRIPTS)/check_host_sweep.py
@@ -4735,3 +5114,84 @@ check-altzp:
 # every moved rule empty prerequisites -- measured, nine rules lost theirs
 # silently, and `all` stopped being the default goal.
 -include gates.mk
+
+# ---------------------------------------------------------------------------
+# egrep (EGREP stream, docs/EGREP-B1-DESIGN.md). egrep.s is the manifest;
+# the body modules and the shared bss are `put` files the generic rule does
+# not track, so they are named here. egcomp/egvec are the host-driven test
+# harnesses of the compiler and the matcher (scripts/egrep_vec.py): built here,
+# staged only on the egrep test images, never in UTILS.
+# ---------------------------------------------------------------------------
+EGREP_PUT_MODS := $(BINSRC)/egrepbody.s $(BINSRC)/egrepcomp.s \
+                  $(BINSRC)/egrepcomp2.s \
+                  $(BINSRC)/egrepeng.s $(BINSRC)/egrepbss.s $(INC)/egrep.equ
+$(BUILD)/egrep.bin: $(EGREP_PUT_MODS)
+$(BUILD)/egcomp.bin: $(SRC)/test/egcomp.s $(BINSRC)/egrepcomp.s \
+                     $(BINSRC)/egrepcomp2.s $(BINSRC)/egrepbss.s \
+                     $(INC)/egrep.equ $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL) | $(BUILD)
+	$(MERLIN32) $(SRC)/test/egcomp.s
+	@rm -f $(SRC)/test/_FileInformation.txt
+	@test -f $@ || { echo "missing $@"; exit 1; }
+# --- EGREP gates (docs/EGREP-B1-DESIGN.md sec 11) ---------------------------
+# check-egrep-ref: the executable specification (scripts/egrep_ref.py), its independent oracle and the
+# committed artifacts (vectors, witnesses, boundary) -- HOST-ONLY, byte-for-byte freshness, teeth inside.
+check-egrep-ref:
+	python3 $(SCRIPTS)/check_egrep_ref.py
+# check-egrep: the native /bin/egrep against the Fowler/Spencer ERE rows, paired negatives, the syntax
+# table and the refused ledger (scripts/egrep_data/fowler_refused.txt); one emulator session.
+check-egrep: play-image $(MCP_SUPERVISOR) $(FOWLER_FILES)
+	python3 $(SCRIPTS)/check_egrep.py
+# check-egrep-lines: the line model, -f pattern files, option matrix and the exit-precedence table of egrep
+# (docs/EGREP-B1-DESIGN.md sec 8): every row compares stdout bytes, stderr bytes and $?.
+check-egrep-lines: play-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_egrep_lines.py
+# check-egrep-limits: every limit at the limit and limit+1, with the exact diagnostic (sec 10); the arena edge
+# is derived from the BUILT binary. Pathological patterns must ANSWER.
+check-egrep-limits: play-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_egrep_limits.py
+teeth-egrep-lines: play-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/teeth_egrep_lines.py
+teeth-egrep-limits: play-image $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/teeth_egrep_limits.py
+# check-egrep-zp: egrep's zero page (engine $10-$2F, compiler $40-$5F, body $60-$7F, liba $E0-$F1, $FF the kernel's)
+# audited over the LINKED listing with a 65C02 decoder. HOST-ONLY.
+check-egrep-zp:
+	python3 $(SCRIPTS)/check_egrep_zp.py
+# check-egrep-stack: the user hardware stack never passes its budget (poison watermark under the worst nests).
+check-egrep-stack: play-image $(BUILD)/egstk.bin $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_egrep_stack.py
+# check-egrep-vectors: the native compiler and engine against the executable model, line by line (~800k cases).
+# --jobs 3 runs three emulator sessions at once (about 1m50 on the box); --quick is a few hundred per set.
+check-egrep-vectors: play-image $(BUILD)/egcomp.bin $(BUILD)/egvec.bin $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_egrep_vectors.py --jobs 3
+teeth-egrep-zp:
+	python3 $(SCRIPTS)/teeth_egrep_zp.py
+teeth-egrep-stack: play-image $(BUILD)/egstk.bin $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/teeth_egrep_stack.py
+teeth-egrep-vectors: play-image $(BUILD)/egcomp.bin $(BUILD)/egvec.bin $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/teeth_egrep_vectors.py
+# teeth-egrep-corpus: sabotage runner for check-egrep (in NO sweep; scripts/teeth_egrep_corpus.py)
+teeth-egrep-corpus: play-image $(MCP_SUPERVISOR) $(FOWLER_FILES)
+	python3 $(SCRIPTS)/teeth_egrep_corpus.py
+# teeth-grep-handoff: sabotage runner for check-grep-handoff (in NO sweep; scripts/teeth_grep_handoff.py)
+teeth-grep-handoff: play-image $(BUILD)/hostub.bin $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/teeth_grep_handoff.py
+# check-grep-handoff: `grep -E` -> /bin/egrep: argv, environment, status, fds, stdin/stdout shapes, the
+# missing / non-program rows and the TERM / INT sweeps, against the test child build/hostub.bin.
+check-grep-handoff: play-image $(BUILD)/hostub.bin $(MCP_SUPERVISOR)
+	python3 $(SCRIPTS)/check_grep_handoff.py
+$(BUILD)/egstk.bin: $(SRC)/test/egstk.s $(BINSRC)/egrepcomp.s \
+                    $(BINSRC)/egrepcomp2.s $(BINSRC)/egrepbss.s \
+                    $(INC)/egrep.equ $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL) | $(BUILD)
+	$(MERLIN32) $(SRC)/test/egstk.s
+	@rm -f $(SRC)/test/_FileInformation.txt
+	@test -f $@ || { echo "missing $@"; exit 1; }
+$(BUILD)/hostub.bin: $(SRC)/test/hostub.s $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL) | $(BUILD)
+	$(MERLIN32) $(SRC)/test/hostub.s
+	@rm -f $(SRC)/test/_FileInformation.txt
+	@test -f $@ || { echo "missing $@"; exit 1; }
+$(BUILD)/egvec.bin: $(SRC)/test/egvec.s $(BINSRC)/egrepeng.s \
+                    $(BINSRC)/egrepbss.s $(INC)/egrep.equ $(LIBA_SRCS) $(MEMMAP_ALL) $(SYSCALL_ALL) | $(BUILD)
+	$(MERLIN32) $(SRC)/test/egvec.s
+	@rm -f $(SRC)/test/_FileInformation.txt
+	@test -f $@ || { echo "missing $@"; exit 1; }

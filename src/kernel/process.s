@@ -130,6 +130,12 @@ OFT_IOBUF    ds OFT_COUNT
 OFT_LRU      ds OFT_COUNT        ;K_FTICK at last use -- the
                                  ;lending victim is the oldest
                                  ;(procfd2.s PRC_PARK_ONE)
+OFT_FFLG     ds OFT_COUNT        ;FIFO-1 3.5: OFFF_* bits of a
+                                 ;node's entry; 0 for the rest
+PRC_NDFLG    ds 1                ;FIFO-1: this is OPEN_AP_ND
+PFB_X        ds 1                ;FIFO-1: FIFO_BIND's entry
+PFB_DIR      ds 1                ;FIFO-1: ... and its new end
+PRC_NODEF    ds 1                ;FIFO-1: spawn saw a $F1/$F1F0
 
 * -- OFT_BLK per-slot state (docs/DEV-BLOCK.md) MOVED to
 * -- procdev.s 2026-09-27 (coordinator review, DECISION 1 --
@@ -414,6 +420,7 @@ PRC_INIT
             dex
             bpl   :basepglp
 
+            jsr   KBS_INIT             ;KBANK: no stores yet
             lda   #14
             sta   PRC_FREE_CNT
             ldx   #0
@@ -433,6 +440,7 @@ PRC_INIT
             sta   OFT_REFNUM,x
             sta   OFT_IOBUF,x
             sta   OFT_LRU,x
+            sta   OFT_FFLG,x
             inx
             cpx   #OFT_COUNT
             bne   :oftlp

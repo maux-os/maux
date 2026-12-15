@@ -30,8 +30,9 @@ So: **`/` is a directory the KERNEL owns, not a directory on any disk.**
 It is a small table of named entries, each of a Unix kind, and the
 boot volume's directories are MAPPED into it. ProDOS stores files; the
 kernel stores the namespace above them. That is what lets Unix object
-kinds (a mount point, a device directory, later a symbolic link or a
-fifo) exist without inventing ProDOS file types for them, and it is why
+kinds (a mount point, a device directory, later a symbolic link)
+exist without inventing ProDOS file types for them (a FIFO is NOT a
+row of this table: it is an on-disk node, docs/FIFO-1.md), and it is why
 `ls /` shows a Unix root and not `PRODOS`, `MAUX.SYSTEM`, `KSEG`,
 `BYERES`, `TENANT.SYSTEM`: the plumbing stays on the volume, reachable
 under `/mnt/MAUX/`, and out of sight.
@@ -244,6 +245,8 @@ it as `/`.
 * Cost at landing: MAUXPLAY flat headroom 1,079 -> 349 B; MAUXEXPR, the
   tightest stub image, had 7 B below its ceiling, so the next UNIVERSAL
   kernel byte needs a stub-image KSPACE-style stream.
+  [SUPERSEDED 2026-11-08: KSPACE2 and B1 raised it; the tightest stub
+  has 1,283 B -- docs/KSPACE3.md]
 
 ## Gates
 

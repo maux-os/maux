@@ -169,24 +169,15 @@ BLOCK_PID   pha                          ;pid, for the shadow
 * as each process's self-identity byte, docs/MEMMAP.md #3.3).
 *---------------------------------------------------------------
 STAMP_BANK  sta   K_STAMP_BANK
-            sta   BANKSEL
-            lda   LCBANK2_RAM
-            lda   LCBANK2_RAM
-            sta   ALTZPAUX
-            ldy   #0
-:cp1        lda   FFP_SYSC_ENT,y
-            sta   $FF00,y
-            iny
-            bne   :cp1
+            jsr   FFP_FILL_BK              ;ffstamp.s (KSPACE3)
+            sta   ALTZPAUX                 ;same bank, LC still
+                                           ;write-open
             lda   K_STAMP_BANK
             sta   BANK_ID                     ;memmap.equ's own
                                               ;absolute $FF2E
-                                              ;constant -- this
-                                              ;write lands
-                                              ;inside bank's OWN
+                                              ;constant -- lands
+                                              ;in the bank's OWN
                                               ;$FFxx page
-                                              ;(ALTZP=aux, still
-                                              ;open)
             sta   ALTZPMAIN
             rts
 K_STAMP_BANK ds   1
@@ -343,12 +334,7 @@ FKP_WAKE_LEN equ FKP_WAKE_END-FKP_WAKE
 *---------------------------------------------------------------
 STAMP_MAIN  lda   LCBANK2_RAM
             lda   LCBANK2_RAM
-            ldy   #0
-:cpm        lda   FFP_SYSC_ENT,y
-            sta   $FF00,y
-            iny
-            bne   :cpm
-            rts
+            jmp   FFP_FILL                 ;ffstamp.s (KSPACE3)
 *-- BANNER0 moved above MAIN_ENTRY (S9 EQU burn-down
 *-- 2026-08-29): BANNER0LEN was used immediate before its
 *-- definition. After an rts -- never fallen into.

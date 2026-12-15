@@ -109,6 +109,8 @@ OUT_IMG = os.path.join(ROOT, 'build', 'ld.po')
 # gate's stock reference was linked at $2000 and stays there, so the
 # script says so explicitly -- which also exercises the -a parser.
 _LD = 'LD'
+_QA = '/mnt/MAUX/MYLIB/LIBQ/QA'
+_QB = '/mnt/MAUX/MYLIB/LIBQ/QB'
 # THE -l CASE, only for the native linker: the bridge has no library
 # search and never will. RTMAIN references LIBUSED, which RTLIB
 # defines, so `-lc` must find RTLIB in /usr/lib/LIBC and pull it in
@@ -143,6 +145,21 @@ _LIBLINE = ((f'{_LD} -a 2000 -o /mnt/MAUX/LDOUT3 /mnt/MAUX/RTMAIN -l c\r'
              f'{_LD} -a 2000 -o /mnt/MAUX/NOLIB /mnt/MAUX/RTMAIN -l zzz\r'
              f'{_LD} -a 2000 -o /mnt/MAUX/LDOUT5 -L/mnt/MAUX/MYMOD ONLYL\r'
              f'{_LD} -a 2000 -o /mnt/MAUX/LDOUT6 ONLYL\r'
+             # SEGMENT RUNS (`-s adr`, KSPACE3: three cursors). RTMAIN
+             # jsr QA, QA jsr QB, three 4-byte modules named in that
+             # order, so each run's base shows up in the two jsr
+             # operands: LDS0 flat, LDS1 one run, LDS2 two runs, LDS3
+             # three runs, LDS4 a FOURTH nonzero -s (refused, no output)
+             f'{_LD} -a 2000 -o /mnt/MAUX/LDS0 /mnt/MAUX/RTMAIN {_QA} '
+             f'{_QB}\r'
+             f'{_LD} -a 2000 -o /mnt/MAUX/LDS1 -s3000 /mnt/MAUX/RTMAIN '
+             f'{_QA} {_QB}\r'
+             f'{_LD} -a 2000 -o /mnt/MAUX/LDS2 -s3000 /mnt/MAUX/RTMAIN '
+             f'-s4000 {_QA} {_QB}\r'
+             f'{_LD} -a 2000 -o /mnt/MAUX/LDS3 -s3000 /mnt/MAUX/RTMAIN '
+             f'-s4000 {_QA} -s5000 {_QB}\r'
+             f'{_LD} -a 2000 -o /mnt/MAUX/LDS4 -s3000 /mnt/MAUX/RTMAIN '
+             f'-s4000 {_QA} -s5000 {_QB} -s6000\r'
              # ARGUMENT FILES (KFIX3 item 0, src/bin/ldargf.s):
              #   LDOUT7  the same link as LDOUT, its words in a file
              #           (LDARGS, a low-ASCII TXT file as the staging

@@ -61,8 +61,11 @@ prediction is the plan file's, and the plan is printed.
 """
 import json
 import os
+import hashlib
 import re
+import shutil
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mcp_drive import MCPClient, ROMS_DIR, SUPERVISOR  # noqa: E402
@@ -231,6 +234,39 @@ def main():
         print(__doc__, file=sys.stderr)
         return 2
     disk = os.path.abspath(sys.argv[1])
+    if SELFMAKE:
+        # SWEEP-FAST F4. The self-make boots its image WRITE-THROUGH (the
+        # guest make writes objects into it) and this checker then reads
+        # the same host file back. build/nas-selfmake.po is FROZEN for the
+        # length of a sweep (scripts/mcp_drive.py refuses a write-through
+        # mount of it), and MCP `copy: true` is not an answer: the guest's
+        # writes would go to an overlay and the harvest below would read the
+        # unchanged host file. So boot a PRIVATE REAL FILE, write-through,
+        # and harvest from that same file -- the shape of
+        # check_nas_grow_guest.py:43. A real copy, never a hard link (a
+        # write through a link is a write to the shared image).
+        priv_dir = tempfile.mkdtemp(prefix='nas-selfmake-')
+        priv = os.path.join(priv_dir, os.path.basename(disk))
+        try:
+            shutil.copyfile(disk, priv)
+            print(f'[check-nas-librel] private write-through copy {priv} '
+                  f'sha256 {_sha(priv)} (shared source {disk} '
+                  f'sha256 {_sha(disk)})')
+            return _run(priv)
+        finally:
+            shutil.rmtree(priv_dir, ignore_errors=True)
+    return _run(disk)
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _run(disk):
     with open(PLAN) as fh:
         plan = json.load(fh)
     utils = plan['utils']

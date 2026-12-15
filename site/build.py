@@ -69,6 +69,7 @@ GALLERY = (
         ('jobs', 'Kill a pipeline with ^C, suspend an editor with ^Z, and bring it back with fg.'),
         ('fedgrep', 'Rebuild grep from ed&rsquo;s g/re/p as a shell script, and check it against the real one on the Federalist Papers.'),
         ('diffed', 'diff -e writes an ed script. Feed it to ed and one file becomes the other.'),
+        ('awk', 'A pattern and an action: the first programs of the AWK book, then sums, arrays and a pipeline over the disk&rsquo;s own listing.'),
         ('findexec', 'Walk the manual with find and run grep on every page that matches.'),
         ('vi', 'Pipe the buffer through sort, tr and nl without leaving the editor.'),
         ('man', 'Page through sh(1), search it, and get your screen back.'),

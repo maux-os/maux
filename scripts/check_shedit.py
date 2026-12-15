@@ -949,6 +949,11 @@ def case_parity(t):
          f'({len(bad)} of {len(scripts)} scripts):\n' + '\n'.join(bad))
 
 
+# SH-ARGCOPY rows (docs/SH-ARGCOPY-NOTES.md): the shell's low-window
+# layout, not the console backend, so text40 only
+import shlowring  # noqa: E402
+LR_CASES = shlowring.CASES
+
 CASES = [
     ('modes', case_modes),
     ('typeahead', case_typeahead),
@@ -980,7 +985,7 @@ def main():
     names = args[1:]
     bad = 0
     for b in backs:
-        for name, fn in CASES:
+        for name, fn in CASES + (LR_CASES if b == 'text40' else []):
             if names and name not in names:
                 continue
             ok, err = E.session(b, fn)

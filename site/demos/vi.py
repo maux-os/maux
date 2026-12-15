@@ -34,7 +34,7 @@ DEMO = dict(
     gate='check-demo-vi',
 )
 
-MOVED = 'BASENAME'
+MOVED = 'AWK'
 HEAD = 8
 BANNER = '[Hit return to continue]'
 

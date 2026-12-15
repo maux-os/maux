@@ -1,0 +1,5 @@
+//
+// awkp9.pla -- the overlay's end.  It has no main: awk calls program() through the entry
+// address in the file header.
+//
+done

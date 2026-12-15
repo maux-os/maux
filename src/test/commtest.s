@@ -61,6 +61,7 @@ K_IRQ_HOOK  ds    2
             put   ../kernel/entry.s
             put   ../kernel/entry2.s
             put   ../kernel/ffpage.s
+            put   ../kernel/ffstamp.s
             put   ../kernel/sched.s
             put   ../kernel/sched2.s
             put   ../kernel/bankcopy.s
@@ -72,6 +73,7 @@ K_IRQ_HOOK  ds    2
             put   ../kernel/procfile3.s
             put   ../kernel/procfile5.s
             put   ../kernel/procdevs.s
+            put   ../kernel/kbstores.s
             put   ../kernel/vroot.s
             put   ../kernel/ultraterm.s
             put   ../kernel/ultraterm2.s

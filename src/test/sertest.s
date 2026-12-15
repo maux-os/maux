@@ -14,7 +14,11 @@
 *---------------------------------------------------------------
 
 PTRP        equ   $E6
-NBLOCKS     equ   60       ;57->60 2026-09-25: found
+NBLOCKS     equ   62       ;61->62 2026-11-05 (FIFO-1 step 1:
+                           ;+605 B kernel, 122 B over $8200);
+                           ;60->61 2026-11-03 (PIPE-HARDEN
+                           ;+122 B kernel, 30 B over $8000);
+                           ;57->60 2026-09-25: found
                            ;sertestb.s's `ds` fence already 920
                            ;B over $7600 before this task
                            ;touched anything (the file's own
@@ -23,8 +27,8 @@ NBLOCKS     equ   60       ;57->60 2026-09-25: found
                            ;publish) pushed it another ~66 B,
                            ;to 1052 over -- three blocks clears
                            ;it with margin. MUST equal
-                           ;($8000-$0800)/512 -- the sibling's
-                           ;`ds $8000-*` target, one constant
+                           ;($8400-$0800)/512 -- the sibling's
+                           ;`ds $8400-*` target, one constant
                            ;expressed twice.
             lst   off
             xc
@@ -174,6 +178,7 @@ K_IRQ_HOOK  ds    2
             put   ../kernel/entry.s
             put   ../kernel/entry2.s
             put   ../kernel/ffpage.s
+            put   ../kernel/ffstamp.s
             put   ../kernel/sched.s
             put   ../kernel/sched2.s
             put   ../kernel/mouse.s
@@ -187,6 +192,7 @@ K_IRQ_HOOK  ds    2
             put   ../kernel/procfile3.s
             put   ../kernel/procfile5.s
             put   ../kernel/procdevs.s
+            put   ../kernel/kbstores.s
             put   ../kernel/vroot.s
             put   ../kernel/ultraterm.s
             put   ../kernel/ultraterm2.s

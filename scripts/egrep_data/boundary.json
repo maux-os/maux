@@ -1,0 +1,50 @@
+{
+ "loop_ordinals": [
+  [
+   127,
+   10698,
+   781824,
+   3807,
+   254,
+   514
+  ],
+  128,
+  "pattern too complex (too many alternatives)"
+ ],
+ "opt_arena": [
+  [
+   4,
+   23626,
+   817920,
+   118,
+   18,
+   4610
+  ],
+  5,
+  "pattern too complex (stack bound exceeds the arena)"
+ ],
+ "runs_steps": [
+  [
+   167,
+   6189,
+   16738176,
+   671,
+   167,
+   169
+  ],
+  168,
+  "pattern too complex (step bound)"
+ ],
+ "words_prog": [
+  [
+   256,
+   8175,
+   915712,
+   3834,
+   255,
+   3
+  ],
+  257,
+  "pattern too complex (too many alternatives)"
+ ]
+}

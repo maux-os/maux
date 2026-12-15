@@ -190,12 +190,15 @@ FFP_RST_STUB
                                                 ;pattern)
             ds    FFP_RST_STUB+6-*
 
-* ===== slack -- fills to offset 250 (the hardware vector table
-* starts at offset 250, i.e. $FF00+250 = $FFFA) =====* Budget
-* check (docs/MEMMAP.md #3.3): 20+14+12+1+5+2+6 = 60 stub bytes
-* + 190 slack = 250 usable + 6 hardware-vector bytes = 256 = the
-* whole page.
-            ds    FFP_SYSC_ENT+250-*
+* ===== NO SLACK (KSPACE3, docs/KSPACE3.md sec 4.2) =====* The
+* 190 zero bytes that used to sit here (offset 60-249) are no
+* longer template bytes: ffstamp.s's FFP_FILL zeroes the page
+* and copies the 60 stub bytes to $FF00 and the 6 vector bytes
+* (FFP_VECS) to $FFFA. The installed page is byte-identical to
+* the old 256-byte copy. Nothing may read this template as a
+* 256-byte block any more (gate: check-ffstamp).
+* Budget (docs/MEMMAP.md #3.3): 20+14+12+1+5+2+6 = 60 stub
+* bytes + 190 zero-filled + 6 hardware-vector bytes = 256.
 
 * ===== hardware vectors -- offset 250-255 ($FFFA-$FFFF), 6
 * bytes, hardware-fixed. TARGET-RELATIVE LITERALS, not `da
@@ -213,6 +216,7 @@ NMI_TRAP_ADDR   equ   $FF00+NMI_TRAP_OFF
 RST_STB_ADDR equ   $FF00+RESET_STB_OFF
 IRQ_ENT_ADDR  equ   $FF00+IRQ_ENTRY_OFF
 
+FFP_VECS
             dfb   <NMI_TRAP_ADDR              ;$FFFA NMI vector
                                               ;lo
             dfb   >NMI_TRAP_ADDR              ;$FFFB NMI vector

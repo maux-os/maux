@@ -1,0 +1,627 @@
+//
+// awk8.pla -- regular expressions: the ERE front end over the liba BRE engine
+// (docs/AWK-NOTES.md sec 14).
+//
+// awk speaks ERE; the engine speaks BRE and has no alternation.  The front end translates
+// ERE to the engine's BRE spelling and removes alternation by DISTRIBUTION: (a|b)c becomes
+// the two patterns ac and bc, legal because awk has no captures.  A match is the leftmost
+// start and, among those, the longest end over the alternatives.  A quantified group of
+// several alternatives is folded into a bracket expression when every alternative is one
+// character ((a|b)* -> [ab]*) and otherwise refused, as are more than eight alternatives
+// and an anchor that is not at the start (^) or end ($) of an alternative.
+//
+//   compiled program: source string +0 (word), alternative count +2 (byte), then each
+//   alternative as a Pascal string with a NUL after it
+//   set (compile time): count +0, up to 8 string pointers +2
+//
+def sone(s)#1
+    word p
+
+    p = mal(18)
+    *p = 1
+    *(p + 2) = s
+    return p
+end
+def sadd(set, s)#0
+    if *set >= MAXALT
+        refuse("a regex with more than 8 alternatives")
+    fin
+    *(set + 2 + *set * 2) = s
+    *set = *set + 1
+end
+def sfree(set)#0
+    word i
+
+    for i = 0 to *set - 1
+        fre(*(set + 2 + i * 2))
+    next
+    fre(set)
+end
+// the cross product of two sets (both consumed)
+def scat(a, b)#1
+    word r, i, j, s, x, y
+
+    r = mal(18)
+    *r = 0
+    for i = 0 to *a - 1
+        x = *(a + 2 + i * 2)
+        for j = 0 to *b - 1
+            y = *(b + 2 + j * 2)
+            s = snew(^x + ^y)
+            memcpy(s + 1, x + 1, ^x)
+            memcpy(s + 1 + ^x, y + 1, ^y)
+            sadd(r, s)
+        next
+    next
+    sfree(a)
+    sfree(b)
+    return r
+end
+// a's strings and b's together (b consumed)
+def sun(a, b)#1
+    word i
+
+    for i = 0 to *b - 1
+        sadd(a, *(b + 2 + i * 2))
+    next
+    fre(b)
+    return a
+end
+def rc()#1
+    if rpos > ^rsrc
+        return 0
+    fin
+    return ^(rsrc + rpos)
+end
+def rprim()#0
+    fatal("illegal primary in regular expression")
+end
+def rqg()#0
+    refuse("a quantified group of several alternatives")
+end
+def rbad()#0
+    fatal("illegal regular expression")
+end
+// the character after a backslash (rpos is on it): the awk escapes
+def resc()#1
+    word c, v, k
+
+    c = rc()
+    if c == 0
+        return '\\'
+    fin
+    rpos++
+    when c
+        is 'n'
+            return 10
+        is 't'
+            return 9
+        is 'r'
+            return 13
+        is 'f'
+            return 12
+        is 'v'
+            return 11
+        is 'a'
+            return 7
+        is 'b'
+            return 8
+    wend
+    if c >= '0' and c <= '7'
+        v = c - '0'
+        k = 1
+        while k < 3 and rc() >= '0' and rc() <= '7'
+            v = v * 8 + rc() - '0'
+            rpos++
+            k++
+        loop
+        return v & $7F
+    fin
+    return c
+end
+// a literal character as the engine's BRE spells it
+def rlit(c)#1
+    word s
+
+    if c == '.' or c == '[' or c == '*' or c == '\\' or c == '^' or c == '$'
+        s = snew(2)
+        ^(s + 1) = '\\'
+        ^(s + 2) = c
+    else
+        s = snew(1)
+        ^(s + 1) = c
+    fin
+    return s
+end
+// a bracket expression; rpos is just past the [.  Returns the BRE string.
+def rbracket()#1
+    word neg, c, lo, hi, k, n, s, first, i, run, cnt, dash
+    byte m[16], cls[96]
+
+    memset(@m, 0, 16)
+    cls[0] = 0
+    neg = 0
+    if rc() == '^'
+        neg = 1
+        rpos++
+    fin
+    first = 1
+    while TRUE
+        c = rc()
+        if c == 0
+            rbad()
+        fin
+        if c == ']' and not first
+            rpos++
+            break
+        fin
+        first = 0
+        if c == '[' and ^(rsrc + rpos + 1) == ':'
+            // a character class name [:alpha:], kept as it is
+            k = rpos + 2
+            while k <= ^rsrc and ^(rsrc + k) <> ':'
+                k++
+            loop
+            if k > ^rsrc or ^(rsrc + k + 1) <> ']'
+                rbad()
+            fin
+            n = k + 2 - rpos
+            if cls[0] + n > 90
+                refuse("too many [:classes:] in one bracket")
+            fin
+            memcpy(@cls + 1 + cls[0], rsrc + rpos, n)
+            cls[0] = cls[0] + n
+            rpos = k + 2
+            continue
+        fin
+        rpos++
+        if c == '\\'
+            c = resc()
+        fin
+        lo = c
+        hi = c
+        if rc() == '-' and ^(rsrc + rpos + 1) <> ']' and ^(rsrc + rpos + 1) <> 0
+            rpos++
+            hi = rc()
+            rpos++
+            if hi == '\\'
+                hi = resc()
+            fin
+            if hi < lo
+                rbad()
+            fin
+        fin
+        for k = lo to hi
+            m[k >> 3] = m[k >> 3] | (1 << (k & 7))
+        next
+    loop
+    // emit: ] first, then runs, the classes, \ ^, and - last
+    s = snew(250)
+    ^(s + 1) = '['
+    n = 1
+    if neg
+        n++
+        ^(s + n) = '^'
+    fin
+    cnt = 0
+    if m[11] & $20
+        n++
+        ^(s + n) = ']'
+        cnt++
+    fin
+    i = 1
+    while i < 128
+        if (m[i >> 3] >> (i & 7)) & 1 and i <> ']' and i <> '\\' and i <> '-' and i <> '^'
+            run = i
+            while run < 127 and ((m[(run + 1) >> 3] >> ((run + 1) & 7)) & 1) and run + 1 <> ']' and run + 1 <> '\\' and run + 1 <> '-' and run + 1 <> '^'
+                run++
+            loop
+            if n > 235
+                refuse("a very large bracket expression")
+            fin
+            if run - i >= 2
+                ^(s + n + 1) = i
+                ^(s + n + 2) = '-'
+                ^(s + n + 3) = run
+                n = n + 3
+            else
+                for k = i to run
+                    n++
+                    ^(s + n) = k
+                next
+            fin
+            cnt++
+            i = run
+        fin
+        i++
+    loop
+    if cls[0]
+        memcpy(s + n + 1, @cls + 1, cls[0])
+        n = n + cls[0]
+        cnt++
+    fin
+    if m[11] & $10
+        n++
+        ^(s + n) = '\\'
+        cnt++
+    fin
+    dash = m[5] & $20
+    if m[11] & $40
+        if not neg and cnt == 0
+            if dash
+                n++
+                ^(s + n) = '-'
+                dash = 0
+            else
+                fre(s)
+                return rlit('^')
+            fin
+        fin
+        n++
+        ^(s + n) = '^'
+    fin
+    if dash
+        n++
+        ^(s + n) = '-'
+    fin
+    n++
+    ^(s + n) = ']'
+    ^s = n
+    ^(s + n + 1) = 0
+    return s
+end
+// is the string one character (a plain one or an escaped one)?  Its character, or -1.
+def onechar(s)#1
+    if ^s == 1
+        return ^(s + 1)
+    elsif ^s == 2 and ^(s + 1) == '\\'
+        return ^(s + 2)
+    fin
+    return -1
+end
+// apply the quantifier text q (a Pascal string) to the set a; grp = the atom was a group
+def rapply(a, q, grp)#1
+    word s, i, c, n, t, k
+    byte seen[2]
+
+    if grp and *a > 1
+        // fold single-character alternatives into a bracket: (a|b)* -> [ab]*
+        s = snew(250)
+        n = 1
+        ^(s + 1) = '['
+        for i = 0 to *a - 1
+            c = onechar(*(a + 2 + i * 2))
+            if c < 0
+                rqg()
+            fin
+            if c == ']' or c == '^' or c == '\\' or c == '-' or c == '['
+                rqg()
+            fin
+            n++
+            ^(s + n) = c
+        next
+        n++
+        ^(s + n) = ']'
+        ^s = n
+        ^(s + n + 1) = 0
+        sfree(a)
+        a = sone(s)
+        grp = 0
+    fin
+    t = *(a + 2)
+    k = ^t
+    // X+ is spelled X X*: exact, and it keeps the engine off \+ (which refuses the empty first
+    // iteration of a group that can match empty: (a*)+ found nothing in "x").  A counted repeat
+    // with a floor above zero of a group that may match empty cannot be spelled that way: refused.
+    // May match empty = no body, or a body ending in one of * ? } ) $ ^ (a quoted one is refused too:
+    // loud, accepted).  A floor of 0 is the digit 0 alone: 01 is a floor of 1.
+    if grp and ^(q + 2) == '{' and (^(q + 3) <> '0' or (^(q + 4) & $F0) == $30)
+        c = ^(t + k)
+        if not c or c == '*' or c == '?' or c == '}' or c == ')' or c == '$' or c == '^'
+            refuse("a counted repeat of a group that may match empty")
+        fin
+    fin
+    c = ^(q + 2) == '+'
+    s = snew(k + k + ^q + (grp ?? 8 :: 0))
+    n = 0
+    if grp
+        ^(s + 1) = '\\'
+        ^(s + 2) = '('
+        n = 2
+    fin
+    memcpy(s + 1 + n, t + 1, k)
+    n = n + k
+    if grp
+        ^(s + n + 1) = '\\'
+        ^(s + n + 2) = ')'
+        n = n + 2
+    fin
+    if c
+        memcpy(s + 1 + n, s + 1, n)
+        n = n + n
+        ^(s + 1 + n) = '*'
+        n++
+    else
+        memcpy(s + 1 + n, q + 1, ^q)
+        n = n + ^q
+    fin
+    ^s = n
+    ^(s + n + 1) = 0
+    fre(t)
+    *(a + 2) = s
+    return a
+end
+// the quantifier at rpos, if any, as a BRE string (consumed); 0 if none
+def rquant()#1
+    word c, k, n, d, m
+    byte q[24]
+
+    c = rc()
+    if c == '*'
+        rpos++
+        q[0] = 1
+        q[1] = '*'
+    elsif c == '+'
+        rpos++
+        q[0] = 2
+        q[1] = '\\'
+        q[2] = '+'
+    elsif c == '?'
+        rpos++
+        q[0] = 2
+        q[1] = '\\'
+        q[2] = '?'
+    elsif c == '{'
+        // {n}  {n,}  {n,m}; anything else is a literal {
+        k = rpos + 1
+        n = 0
+        d = 0
+        while k <= ^rsrc and isdig(^(rsrc + k))
+            n = n * 10 + ^(rsrc + k) - '0'
+            k++
+            d++
+        loop
+        if not d or n > 255
+            return 0
+        fin
+        q[1] = '\\'
+        q[2] = '{'
+        m = 3
+        q[0] = 0
+        // the digits again, verbatim
+        d = rpos + 1
+        while d < k
+            q[m] = ^(rsrc + d)
+            m++
+            d++
+        loop
+        if k <= ^rsrc and ^(rsrc + k) == ','
+            q[m] = ','
+            m++
+            k++
+            while k <= ^rsrc and isdig(^(rsrc + k))
+                q[m] = ^(rsrc + k)
+                m++
+                k++
+            loop
+        fin
+        if k > ^rsrc or ^(rsrc + k) <> '}'
+            return 0
+        fin
+        k++
+        q[m] = '\\'
+        q[m + 1] = '}'
+        m = m + 2
+        q[0] = m - 1
+        rpos = k
+    else
+        return 0
+    fin
+    return smk(@q + 1, q[0])
+end
+def rexp()#1
+    word r, st, t
+
+    rdepth++
+    if rdepth > 8
+        refuse("a regex nested over 8 deep")
+    fin
+    st = rpos
+    r = rseq()
+    if rc() == '|' and rpos == st
+        rprim()
+    fin
+    while rc() == '|'
+        rpos++
+        st = rpos
+        t = rseq()
+        if rpos == st
+            rprim()
+        fin
+        r = sun(r, t)
+    loop
+    rdepth--
+    return r
+end
+def rseq()#1
+    word r, a, c, q, grp, ne, ok
+
+    r = sone(snew(0))
+    ne = 0
+    while rpos <= ^rsrc and rc() <> '|' and rc() <> ')'
+        c = rc()
+        grp = 0
+        rpos++
+        when c
+            is '('
+                ok = rctx
+                rctx = rctx and not ne
+                a = rexp()
+                rctx = ok
+                if rc() <> ')'
+                    rbad()
+                fin
+                rpos++
+                grp = 1
+                break
+            is '['
+                a = sone(rbracket())
+                break
+            is '.'
+                a = sone(smk("." + 1, 1))
+                break
+            is '\\'
+                a = sone(rlit(resc()))
+                break
+            is '^'
+                // an anchor only before everything else, here and in every enclosing sequence (the
+                // engine reads a ^ after other text as a literal: silently wrong)
+                if ne or not rctx
+                    refuse("a regex with ^ inside an alternative")
+                fin
+                a = sone(smk("^" + 1, 1))
+                break
+            is '$'
+                if rpos <= ^rsrc and rc() <> '|' and rc() <> ')'
+                    refuse("a regex with $ inside an alternative")
+                fin
+                a = sone(smk("$" + 1, 1))
+                break
+            otherwise
+                a = sone(rlit(c))
+        wend
+        q = rquant()
+        while q
+            rqn++
+            if rqn > MAXREP
+                refuse("a regex with over 6 repetition operators")
+            fin
+            a = rapply(a, q, grp)
+            grp = 0
+            fre(q)
+            q = rquant()
+        loop
+        if grp
+            // an unquantified group is just its alternatives
+        fin
+        r = scat(r, a)
+        ne = 1
+    loop
+    return r
+end
+// compile the awk regular expression source src (a Pascal string) into a program
+export def recomp(src)#1
+    word set, p, i, n, s, total, q
+
+    rsrc = src
+    rpos = 1
+    rdepth = 0
+    rqn = 0
+    rctx = 1
+    set = rexp()
+    if rpos <= ^src
+        rbad()
+    fin
+    total = 3
+    for i = 0 to *set - 1
+        total = total + ^(*(set + 2 + i * 2)) + 2
+    next
+    p = mal(total)
+    *p = sdup(src)
+    ^(p + 2) = *set
+    q = p + 3
+    for i = 0 to *set - 1
+        s = *(set + 2 + i * 2)
+        memcpy(q, s, ^s + 2)
+        hibit(q + 1, q + 1, ^s)
+        q = q + ^s + 2
+    next
+    sfree(set)
+    return p
+end
+def refree(p)#0
+    fre(*p)
+    fre(p)
+end
+// the compiled program of the dynamic regular expression string s (the last two are kept)
+def recdyn(s)#1
+    word i
+
+    for i = 0 to 1
+        if rcp[i]
+            if scmp(*(rcp[i]), s) == 0
+                return rcp[i]
+            fin
+        fin
+    next
+    i = rcn
+    rcn = 1 - rcn
+    if rcp[i]
+        refree(rcp[i])
+        rcp[i] = 0
+    fin
+    rcp[i] = recomp(s)
+    return rcp[i]
+end
+// leftmost-longest match of prog in the string s searching from offset from: 1 and rms
+// (start offset) / rml (length), or 0
+def rmatch(prog, s, from)#1
+    word k, p, found, ms, me, bs, be
+
+    if not stkok(STK_RE)
+        deep()
+    fin
+    if not hbuf
+        hbuf = mal(258)
+    fin
+    found = 0
+    p = prog + 3
+    hibit(s + 1, hbuf, ^s)
+    for k = 1 to ^(prog + 2)
+        if rexec(p + 1, hbuf, hbuf + from)
+            ms = *$3A - hbuf
+            me = *$3C - hbuf
+            if not found or ms < bs or (ms == bs and me > be)
+                bs = ms
+                be = me
+                found = 1
+            fin
+        fin
+        p = p + ^p + 2
+    next
+    if found
+        rms = bs
+        rml = be - bs
+    fin
+    return found
+end
+// split the string t at the non-empty matches of prog, calling fn(p, n) for each field
+def refsplit(prog, t, fn)#0
+    word n, pos, sp, found
+
+    n = ^t
+    if n == 0
+        return
+    fin
+    pos = 0
+    while TRUE
+        found = 0
+        sp = pos
+        while sp <= n
+            if not rmatch(prog, t, sp)
+                break
+            fin
+            if rml > 0
+                found = 1
+                break
+            fin
+            sp = rms + 1
+        loop
+        if not found
+            fn(t + 1 + pos, n - pos)#0
+            break
+        fin
+        fn(t + 1 + pos, rms - pos)#0
+        pos = rms + rml
+    loop
+end

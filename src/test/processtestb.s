@@ -121,12 +121,7 @@ C_BUF       equ $0940
 *---------------------------------------------------------------
 STAMP_MAIN  lda   LCBANK2_RAM
             lda   LCBANK2_RAM
-            ldy   #0
-:cp         lda   FFP_SYSC_ENT,y
-            sta   $FF00,y
-            iny
-            bne   :cp
-            rts
+            jmp   FFP_FILL                 ;ffstamp.s (KSPACE3)
 
 BOOT_CPY_PAR
             lda   #BC_KIND_MAIN

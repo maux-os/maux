@@ -440,6 +440,9 @@ TEXT_IMMUTABLE = {
     # -- MNT_NM...), their text is code, messages and read-only tables.
     'mount',
     'umount',
+    # -- `mkfifo` (2026-11-05, docs/FIFO-1.md): one CREATE parmlist, in
+    # -- the libabss arena (liba MKFIFO); the text is code and messages.
+    'mkfifo',
     # -- `cal` (2026-09-15) does no file I/O at all -- no OPARM/
     # -- RPARM/CPARM parmlist, nothing an MLI call writes back
     # -- into. Every cell it owns (CAL_MON/CAL_YEAR/CD_*/NUM/
@@ -595,6 +598,15 @@ TEXT_MUTABLE = {
     # entry head does not move. Measured by check-textaudit's group-d
     # repeat pair from the day it shipped.
     'sed': False,
+    # egrep: parked in TEXT_UNAUDITED on arrival (EGREP B1,
+    # 2026-11-09) as "designed text-immutable"; check-textaudit's
+    # group-b pairs (EGR, EGM) then MEASURED 3 bytes moved:
+    # OPARM_REF, RPARM_REF and CPARM_REF in egrepbody.s, MLI
+    # parmlist cells the kernel writes results back into (write
+    # shape D, grep's and sed's own reason). Each is stored before
+    # it is read on every open, so a warm respawn is safe; every
+    # other cell is in the `dum` arena. Its entry head does not move.
+    'egrep': False,
     'head': False,
     'cut': False,
     'sort': False, 'sum': False, 'tail': False, 'tee': False,
@@ -902,6 +914,31 @@ TEXT_UNAUDITED = {
              '(backslash escapes and [:class:] expansion), `put` into '
              'src/bin/tr.s. Split out of trbody.s the same day and for '
              'the same window. Its bytes are audited as part of `tr`.',
+    'egrepbody': 'not a spawnable binary -- egrep\'s driver '
+                 '(options, pattern collection, line reader, output), '
+                 '`put` into src/bin/egrep.s. Its bytes are audited '
+                 'as part of `egrep`.',
+    'egrepcomp': 'not a spawnable binary -- egrep\'s ERE compiler '
+                 '(scripts/egrep_ref.py is its specification), `put` '
+                 'into src/bin/egrep.s and the egcomp/egvec test '
+                 'harnesses. Its bytes are audited as part of '
+                 '`egrep`.',
+    'egrepcomp2': 'not a spawnable binary -- the second half of '
+                  'egrep\'s ERE compiler (the post-pass), `put` into '
+                  'src/bin/egrep.s and src/test/egcomp.s straight '
+                  'after egrepcomp.s; split for real Merlin\'s source '
+                  'buffer. Its bytes are audited as part of `egrep`.',
+    'egrepeng': 'not a spawnable binary -- egrep\'s matcher (plain '
+                'mode + memoised redo), `put` into src/bin/egrep.s '
+                'and the egvec test harness. Its bytes are audited '
+                'as part of `egrep`.',
+    'egrepbss': 'not a spawnable binary -- egrep\'s shared `dum` '
+                'arena and module interface, `put` into src/bin/'
+                'egrep.s and the test harnesses; it emits no bytes.',
+    'grephand': 'not a spawnable binary -- grep -E\'s hand-off to '
+                '/bin/egrep (HOSCAN/HANDOFF/TERM forwarding), `put` '
+                'into src/bin/grep.s. Its bytes are audited as part '
+                'of `grep`, which is TEXT_MUTABLE.',
     'grepbody': 'not a spawnable binary -- grep\'s whole '
                 'implementation, `put` into src/bin/grep.s, which keeps '
                 'only the equate puts, the org/dsk/typ triple, the liba '
@@ -1812,7 +1849,7 @@ BIN_DEBT = {
     # -- The `ds ADDR-*` gaps between fields are structural and not
     # -- counted; this 66 is the explicit-`ds` remainder. proshimrm.s
     # -- (the ROM stubs) uses only computed gap fill and needs none.
-    'src/bin/proshimpg.s': 66,
+    'src/bin/proshimpg.s': 64,   # 66 -> 64: PG_COREVEC took the spare ds 2
 
     # --- what is left after the sec 31 relay ------------------------
     # ld.s pads to HARD addresses (`ds $8A0-*`, `ds $2000-*`,
@@ -2135,7 +2172,7 @@ def check_zpage_len():
     return failures
 
 
-def _bss_only_module(name):
+def _bss_only_module(name, base='src/liba'):
     """A liba module that RESERVES and emits nothing: every line outside
     a dum/dend block is a comment, an equate or assembler control.
 
@@ -2154,27 +2191,35 @@ def _bss_only_module(name):
 
     Returns (ok, detail).
     """
-    path = os.path.join(ROOT, 'src/liba', name)
+    path = os.path.join(ROOT, base, name)
     if not os.path.exists(path):
-        return False, f'src/liba/{name} does not exist'
+        return False, f'{base}/{name} does not exist'
     depth = 0
     end_labels = set()
     opened_at = None
+    later = []
+    defined = set()
     for j, raw in enumerate(open(path, errors='replace'), 1):
         f = _fields(raw)
         if f is None:
             continue
         label, op, operand = f
+        if label:
+            defined.add(label)
         if op == 'dum':
             if depth == 0:
-                opened_at = operand.split(';')[0].strip()
+                tgt = operand.split(';')[0].strip()
+                if opened_at is None:
+                    opened_at = tgt
+                else:
+                    later.append((j, tgt))
             depth += 1
             continue
         if op == 'dend':
             depth = max(0, depth - 1)
             continue
         if depth == 0 and op not in TAIL_OK:
-            return False, (f'src/liba/{name}:{j} emits or reserves '
+            return False, (f'{base}/{name}:{j} emits or reserves '
                            f'({op!r}) OUTSIDE any dum block. A module '
                            f'chained after libabss.s may only declare '
                            f'storage -- anything it emits lands on top '
@@ -2182,12 +2227,20 @@ def _bss_only_module(name):
         if depth and label and not op:
             end_labels.add(label)
     if opened_at != 'LIBA_BSSEND':
-        return False, (f'src/liba/{name} opens its arena at '
+        return False, (f'{base}/{name} opens its arena at '
                        f'{opened_at!r}; a module chained after '
                        f'libabss.s must open at LIBA_BSSEND, or it '
                        f'overlaps liba\'s own storage.')
+    # A LATER top-level dum is an overlay of the first block (egrepbss
+    # reuses the engine's arena for the compiler's scratch): it must
+    # open at a label this very file defined, never at an address of
+    # someone else's.
+    for j, tgt in later:
+        if tgt not in defined:
+            return False, (f'{base}/{name}:{j} opens a second arena at '
+                           f'{tgt!r}, which this file does not define.')
     if not end_labels:
-        return False, (f'src/liba/{name} defines no bare end label '
+        return False, (f'{base}/{name} defines no bare end label '
                        f'inside its dum block, so no program can anchor '
                        f'its own arena past it.')
     return True, end_labels
@@ -2230,6 +2283,20 @@ def check_arena_anchors():
         # after the put is the original error.
         chained = []
         anchors = set()
+        # A same-directory `*bss.s` put (src/bin/egrepbss.s, shared by
+        # egrep and its two test harnesses) is vetted by the SAME
+        # bss-only test, against src/bin: it emits nothing, opens at
+        # LIBA_BSSEND, and defines an end label.
+        sameput = [p for p in range(at + 1, len(raws))
+                   if re.match(r'\s+(?:put|use)\s+[a-z0-9]+bss\.s\b',
+                               raws[p])]
+        for p in sameput:
+            m = re.match(r'\s+(?:put|use)\s+(\S+)', raws[p])
+            ok, detail = _bss_only_module(m.group(1), 'src/bin')
+            if not ok:
+                failures.append(f'{prog}: {m.group(1)!r} is `put` AFTER '
+                                f'../liba/libabss.s and is not a BSS-ONLY '
+                                f'module. ' + (detail or ''))
         for p in [p for p in puts if p > at]:
             m = re.match(r'\s+(?:put|use)\s+\.\./liba/(\S+)', raws[p])
             ok, detail = _bss_only_module(m.group(1)) if m else (False, '')
@@ -2244,7 +2311,8 @@ def check_arena_anchors():
                 chained.append(m.group(1))
                 anchors |= detail
         if any(re.match(r'\s+(put|use)\s', l) for l in raws[at + 1:]
-               if not re.match(r'\s+(put|use)\s+\.\./liba/', l)):
+               if not re.match(r'\s+(put|use)\s+\.\./liba/', l)
+               and not re.match(r'\s+(put|use)\s+[a-z0-9]+bss\.s\b', l)):
             failures.append(
                 f'{prog}: something that is not a liba module is `put` '
                 f'AFTER ../liba/libabss.s.')

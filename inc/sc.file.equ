@@ -72,6 +72,13 @@ OPEN_RO     equ   $83
 * -- old behaviour; any other count was never valid ABI.
 OPEN_APPEND equ   $23
 OPEN_RO_APP equ   $A3
+* -- FIFO-1: OPEN_AP_ND (3 | $20 | $04) is OPEN_APPEND that
+* -- will not wait for a reader: a FIFO node with no reader
+* -- fails ERR_NXIO. A regular file takes it as OPEN_APPEND.
+OPEN_AP_ND  equ   $27
+* -- FIFO-1: a node is an empty file of this type and aux type.
+FIFO_FTYPE  equ   $F1
+FIFO_ATYPE  equ   $F1F0
 SYS_READ    equ   $CA    ;MLI READ
 SYS_WRITE   equ   $CB    ;MLI WRITE
 SYS_CLOSE   equ   $CC    ;MLI CLOSE

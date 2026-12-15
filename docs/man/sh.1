@@ -3,9 +3,9 @@
 .\" Retrieved 2026-09-19; archived response SHA256: e4827b35a57390207d87fdf4bbcc820131733280ff810cdc2ba1b1641c4961e2
 .\" Licence: Caldera Ancient UNIX grant; see CALDERA-LICENSE and licenses(1).
 .\" Search: V1/V6 sh are Thompson shells; V7 is the earliest applicable Bourne command-language manual.
-.\" maux adaptations, 2026-09-19: syntax, implementation, limits and diagnostics.
+.\" maux adaptations, 2026-09-19 and 2026-11-06: syntax, implementation, limits and diagnostics.
 .\" Rendered by make man-pages; staged on play image in /usr/man/.
-.TH SH 1 "September 19, 2026" maux
+.TH SH 1 "November 6, 2026" maux
 .SH NAME
 sh \- command language
 .SH SYNOPSIS
@@ -104,6 +104,17 @@ The history holds the last eight logical lines (as many as fit in 512
 bytes), is private to each shell, and is not kept when it exits: a nested
 sh and a shell started afresh begin with none. A line is added once it is
 complete, whole, as a single entry; one longer than 127 bytes is not added.
+The history lives in the top of the argument window ($0600-$07FF), so it is
+available only if the arguments the shell itself was started with, counted as
+packed strings (argv[0], every option word and every operand, one NUL each),
+come to at most 768 bytes. Started with more, as an interactive
+.B sh -s
+ARG... can be, the Up and Down arrows simply have no history; there is no
+diagnostic, line editing is unaffected, and the shell decides this afresh each
+time it starts. A login shell, a plain nested sh and any shell started
+without a long argument list are never affected; a nested interactive
+.B sh -s
+ARG... with more than 768 packed bytes is.
 Recalling an entry that spans several lines paints a real line break, so
 editing it can leave the cursor off by a row; the line itself is right.
 .PP
@@ -296,6 +307,7 @@ Test a condition; the bracket form requires its closing ].
 -e/-f/-d test existence, file and directory; -r/-w test ProDOS
 read/write access; -x tests a BIN or SYS type, not an execute bit.
 -s tests allocated blocks, not byte-exact length.
+-p tests for a FIFO (see mkfifo(1)); -f is false for one.
 -eq/-ne/-lt/-le/-gt/-ge compare unsigned numbers.
 ! negates; -a/-o combine conditions; quote parentheses for grouping.
 Statuses are 0 true, 1 false, 2 invalid expression.

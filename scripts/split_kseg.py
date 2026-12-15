@@ -50,6 +50,11 @@ BUILD = os.path.join(ROOT, 'build')
 
 SYM_RE_TEMPLATE = r'^\s*{name}\s*=\s*\$([0-9A-Fa-f]+)\s*$'
 LSEG_MAXPG = 8   # inc/mm.lseg.equ LSEG_MAXPG -- $1300-$1AFF.
+BSEG_MAXPG = 20  # inc/mm.bseg.equ BSEG_MAXPG -- $A400-$B7FF.
+# The optional segments after KSEG, in raw-file order (the SEGMENT
+# TABLE): name, page cap.  Each is <NAME>_ORG/<NAME>_END/<NAME>_MAXPG
+# in the manifest's symbol dump.
+OPTIONAL_SEGS = (('LSEG', LSEG_MAXPG), ('BSEG', BSEG_MAXPG))
 KSEG_MAXPG = 12  # inc/mm.hw.equ KSEG_MAXPG -- 3072 B, the hardware
                  # ceiling ($D400-$DFFF).
 
@@ -61,6 +66,15 @@ def _read_symbol(output_txt, name):
         text = fh.read()
     m = regex.search(text)
     return int(m.group(1), 16) if m else None
+
+
+def _read_decimal(output_txt, name):
+    """merlin32 -v1 prints a small equate in DECIMAL (`NAME = 20`);
+    _read_symbol only takes `$hex`."""
+    with open(output_txt, encoding='ascii', errors='replace') as fh:
+        m = re.search(r'^\s*' + re.escape(name) + r'\s*=\s*(\d+)\s*$',
+                      fh.read(), re.MULTILINE)
+    return int(m.group(1)) if m else None
 
 
 def split_one(sys_path, manifest_path):
@@ -137,32 +151,60 @@ def split_one(sys_path, manifest_path):
               f'flat-part length {cut} is outside the built file '
               f'({len(raw)} B) -- org=${org:04X} KSEG_LOW=${low:04X}')
         sys.exit(1)
-    # -- the play-only LOW segment (docs/LOOP-S1.md): LSEG_ORG..LSEG_END,
-    # -- laid down right after the KSEG bytes. Absent = a manifest with
-    # -- no low segment (every image but the play image).
-    lseg_org = _read_symbol(output_txt, 'LSEG_ORG')
-    lseg_end = _read_symbol(output_txt, 'LSEG_END')
-    lseg_len = 0
-    if lseg_org is not None and lseg_end is not None:
-        lseg_len = lseg_end - lseg_org
-        if lseg_len <= 0 or lseg_len > LSEG_MAXPG * 256:
-            print(f'[split-kseg] FAIL {os.path.basename(sys_path)}: low '
-                  f'segment is {lseg_len} B (LSEG_ORG=${lseg_org:04X} '
-                  f'LSEG_END=${lseg_end:04X}) -- must be > 0 and <= '
-                  f'{LSEG_MAXPG * 256} B ($1300-$1AFF)')
+
+    # -- the segment TABLE, in RAW-FILE ORDER (KSPACE3 step B): KSEG
+    # -- first (above), then the play-only LOW segment LSEG
+    # -- (docs/LOOP-S1.md) and the play-only boot-once segment BSEG
+    # -- (docs/KSPACE3.md), each laid down contiguously after the one
+    # -- before. Absent = a manifest without it (every image but the
+    # -- play image). Each is cut to <NAME>_<X>SEG, padded to 256.
+    segs = [('KSEG', seg_len, kseg_org)]
+    for name, cap in OPTIONAL_SEGS:
+        s_org = _read_symbol(output_txt, name + '_ORG')
+        s_end = _read_symbol(output_txt, name + '_END')
+        if s_org is None or s_end is None:
+            continue
+        s_len = s_end - s_org
+        decl = _read_decimal(output_txt, name + '_MAXPG')
+        if decl is None:
+            print(f'[split-kseg] FAIL {os.path.basename(sys_path)}: '
+                  f'{name}_MAXPG is not in the symbol dump -- the cap '
+                  f'in this script (SEGMENT TABLE) cannot be '
+                  f'cross-checked against the manifest')
             sys.exit(1)
-    if len(raw) != cut + seg_len + lseg_len:
+        if decl != cap:
+            print(f'[split-kseg] FAIL {os.path.basename(sys_path)}: '
+                  f'{name}_MAXPG is {decl} in the manifest but {cap} in '
+                  f'this script (SEGMENT TABLE) -- keep them equal')
+            sys.exit(1)
+        if s_len <= 0 or s_len > cap * 256:
+            print(f'[split-kseg] FAIL {os.path.basename(sys_path)}: '
+                  f'{name} is {s_len} B ({name}_ORG=${s_org:04X} '
+                  f'{name}_END=${s_end:04X}) -- must be > 0 and <= '
+                  f'{cap * 256} B')
+            sys.exit(1)
+        segs.append((name, s_len, s_org))
+    total = cut + sum(l for _, l, _ in segs)
+    if len(raw) != total:
+        desc = ' + '.join(f'{n} {l}' for n, l, _ in segs)
         print(f'[split-kseg] FAIL {os.path.basename(sys_path)}: built '
-              f'file is {len(raw)} B, expected flat {cut} + segment '
-              f'{seg_len} + low segment {lseg_len} = '
-              f'{cut + seg_len + lseg_len} -- something followed the '
-              f'segments in the manifest (docs/KSEG.md: the segments '
-              f'must be the LAST things put)')
+              f'file is {len(raw)} B, expected flat {cut} + {desc} = '
+              f'{total} -- something followed the segments in the '
+              f'manifest (docs/KSEG.md: the segments must be the LAST '
+              f'things put)')
         sys.exit(1)
 
     flat_bytes = raw[:cut]
-    seg_bytes = raw[cut:cut + seg_len]
-    lseg_bytes = raw[cut + seg_len:]
+    slices = []
+    off = cut
+    for name, l, _ in segs:
+        slices.append((name, raw[off:off + l]))
+        off += l
+    # reconstruction: flat + the UNPADDED slices are the raw file.
+    if flat_bytes + b''.join(b for _, b in slices) != raw:
+        print(f'[split-kseg] FAIL {os.path.basename(sys_path)}: flat + '
+              f'segments do not concatenate back to the raw file')
+        sys.exit(1)
 
     # PAD to a 256-byte boundary (docs/KSEG.md "The loader", coordinator
     # review 2026-09-27 "ONE loader"): KSEG_LOAD's read loop assumes every
@@ -174,31 +216,26 @@ def split_one(sys_path, manifest_path):
     # EOF it actually is. MEASURED as a real boot hang (K_HALT_MARK=$7C,
     # 124 decimal -- the tail length itself, read back as the "error"),
     # 2026-09-27, before this padding was added.
-    pad = (-len(seg_bytes)) % 256
-    if pad:
-        seg_bytes = seg_bytes + b'\x00' * pad
-
     with open(sys_path, 'wb') as fh:
         fh.write(flat_bytes)
-
-    kseg_path = sys_path[:-len('.SYSTEM')] + '_KSEG' \
-        if sys_path.endswith('.SYSTEM') else sys_path + '_KSEG'
-    with open(kseg_path, 'wb') as fh:
-        fh.write(seg_bytes)
-
-    if lseg_len:
-        lpad = (-len(lseg_bytes)) % 256
-        lseg_bytes = lseg_bytes + b'\x00' * lpad
-        lseg_path = sys_path[:-len('.SYSTEM')] + '_LSEG' \
-            if sys_path.endswith('.SYSTEM') else sys_path + '_LSEG'
-        with open(lseg_path, 'wb') as fh:
-            fh.write(lseg_bytes)
-        print(f'[split-kseg] {os.path.basename(lseg_path)}: low segment '
-              f'{lseg_len} B (+{lpad} B pad) = {len(lseg_bytes)} B')
+    base = sys_path[:-len('.SYSTEM')] if sys_path.endswith('.SYSTEM') \
+        else sys_path
+    for name, body in slices:
+        pad = (-len(body)) % 256
+        body_p = body + b'\x00' * pad
+        path = f'{base}_{name}'
+        with open(path, 'wb') as fh:
+            fh.write(body_p)
+        if name == 'KSEG':
+            kseg_path, kseg_pad, kseg_bytes = path, pad, body_p
+        else:
+            print(f'[split-kseg] {os.path.basename(path)}: '
+                  f'{"low " if name == "LSEG" else ""}segment '
+                  f'{len(body)} B (+{pad} B pad) = {len(body_p)} B')
     print(f'[split-kseg] {os.path.basename(sys_path)}: cut at ${low:04X} '
           f'(file offset {cut}) -- flat {len(flat_bytes)} B, segment '
-          f'{len(seg_bytes)} B (padded +{pad} B to a 256-byte boundary) '
-          f'-> {os.path.basename(kseg_path)}')
+          f'{len(kseg_bytes)} B (padded +{kseg_pad} B to a 256-byte '
+          f'boundary) -> {os.path.basename(kseg_path)}')
     return True
 
 

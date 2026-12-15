@@ -1,0 +1,50 @@
+//
+// awknum.plh -- the AWKNUM number interface (docs/AWK-NOTES.md sec 11).
+//
+// A "cell" is 10 bytes: either a tagged int32 (bytes 0-3 value LE,
+// 4-7 zero, 8-9 $FE $FF) or an SANE extended number (double rounding
+// precision). Callers own the cells; every call takes cell ADDRESSES.
+// d may equal a or b.
+//
+//   openx        OPEN path with a declared intent (OPEN_RO, OPEN_APPEND or OPEN_PLAIN); the refnum,
+//                0 if it will not open. The only open awk makes.
+//   numinit      0 ok; 1 /usr/lib/SANE cannot be opened; 2 it is not the
+//                6,144-byte FP6502 image. Call once at start; warm
+//                respawns skip the file.
+//   numdiv/nummod return 1 for a zero divisor (d is untouched), else 0.
+//   numparse     scans the longest decimal prefix of the n bytes at p
+//                (strtod without hex/inf/nan; at most 28 significant
+//                digits kept); returns the bytes consumed, 0 for "no
+//                number" (d = int 0).
+//   numfmt       POSIX printf of ONE number. conv is one of d i e E f F g
+//                G (a character code); flags a sum of 1 '-', 2 '+',
+//                4 ' ', 8 '#', 16 '0'; width >= 0; prec < 0 means
+//                unspecified. Writes low ASCII, no terminator, at most
+//                cap bytes at out, and returns the length -- or -1,
+//                having written nothing past cap, when the result would
+//                not fit (a %f of 1e308 is 309 digits; %d of anything is
+//                at most 20 characters; the width is the other bound).
+//   numstr       awk's number-to-string (integral -> %.30g, else %.6g);
+//                out must hold 70 bytes.
+//   numtoi       the truncated value as an int32 in two words (lo, hi),
+//                clamped to the int32 range.
+//
+// Zero page: SANE owns $00-$33; this module's natives use $34-$4F. Keep
+// no live state in $00-$4F across a call.
+//
+import awknum
+    predef openx(path, count)#1
+    predef numinit()#1, numwarm()#1, numlcsum()#1, numreleased()#1
+    predef numset(d, lo, hi)#0, numtoi(a)#2, numisint(a)#1
+    predef numadd(d, a, b)#0, numsub(d, a, b)#0, nummul(d, a, b)#0
+    predef numdiv(d, a, b)#1, nummod(d, a, b)#1
+    predef numneg(d, a)#0, numtrunc(d, a)#0, numsqrt(d, a)#0
+    predef numcmp(a, b)#1, numparse(d, p, n)#1
+    predef numfmt(out, cap, a, conv, flags, width, prec)#1, numstr(out, a)#1
+end
+//
+// openx's count byte. These follow the import: a const before it would end the module
+// dependency list and leave AWKNUM unloaded ("unresolved import").
+const OPEN_RO     = $83         // openx's count: this open only READS (OPEN-RW-2)
+const OPEN_APPEND = $23         // openx's count: every write lands at the end (OAPPEND-1)
+const OPEN_PLAIN  = 3           // openx's count: no intent declared

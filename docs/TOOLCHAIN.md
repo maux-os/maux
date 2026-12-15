@@ -928,6 +928,93 @@ with no file touched in DAYS (default 14) and their sizes; `--force`
 then removes exactly those by explicit name, never `src/maux` or this
 checkout's own tree.
 
+### The serial play.po lane is retired; the base images are frozen (2026-11-07)
+
+Everything under the next heading is the history of why `play-image` is
+PHONY and what the 2026-09-16 fix did. Its premise -- "the 23 gates that
+BOOT the shared image run in one serial lane" -- was true for a while and
+then stopped being: by 2026-11-06 the lane held 86 gates and WAS the
+sweep (1,705 s of a 1,705 s sweep, 16-core box). A census found three
+gates (check-ramdis, check-play80n, check-vc) booting the shared
+`build/play.po` write-through; they now boot a private copy. What
+replaced the lane is the FREEZE (docs/SWEEP-PLAYSPLIT.md D1):
+`scripts/sweep_par.sh` builds the PHONY images once, hashes
+`build/play.po`, `build/full.po` and `build/demo-*.po`, exports
+`MAUX_SWEEP_FROZEN=1`, and for the rest of the sweep their builder
+recipes are no-ops (Makefile `FROZEN_OR`, active only when
+`MAUX_SWEEP_FROZEN` is exactly `1` AND the image's realpath is in the
+sweep-owned `MAUX_FROZEN_IMAGES`; the driver clears both inherited
+values before its pre-build); the hashes are re-checked on every exit
+AFTER THE FREEZE IS ESTABLISHED (the trap is installed the moment they
+are recorded; a pre-build failure or SIGKILL has no baseline to check)
+and a changed image fails the sweep (rc 4, naming it). The tripwire for a
+gate that would write a shared image is in `scripts/mcp_drive.py`
+(`call_tool` refuses a frozen-image `mount_disk` without `copy: true`,
+and a successful SmartPort mount that does not echo `write_mode: copy`),
+NOT a `chmod`: a2til opens a default Volume `r+b`, `shutil.copy` copies
+the mode bits into private copies, and verilogapple silently skips
+persisting to a read-only backing file, so an `a-w` image stays green.
+`check-sweep-par` holds the route with an AST check
+(`check_mount_route.py`, scripts/** recursive and site/demos/**, string
+expressions constant-folded): `mount_disk` appears only as the first
+argument of a `.call_tool(...)`, no folded `tools/call` outside
+mcp_drive.py, no class that replaces `call_tool` while carrying either
+string, and any a2til `Volume(`/`prodos.mount(`/`open(` whose path folds
+statically to play.po, full.po or demo-*.po must be read-only. The
+two-lanes tripwire exempts exactly the images the sweep recorded, not a
+`build/demo-` prefix. The known limit (RESIDUAL): a tool name or a host
+path built at run time, or arriving through a function argument or
+another module's constant, is invisible to a static check; the backstops
+are the runtime guard for emulator mounts and the exit hash for host
+writers -- after the fact, and blind to a write that is then restored.
+
+### SWEEP-FAST: a parallel pre-build, an overlapped preflight, one fewer serial group (2026-11-07)
+
+docs/SWEEP-FAST.md. The sweep's fixed overhead (845 s total at the
+SWEEP-PLAYSPLIT landing) was a serial 208-270 s pre-build, a 55-60 s
+preflight before the rsync, a duplicate `play-image`, and one serial
+group (check-nas-selfmake-image + check-nas-selfmake) pinning the gate
+wall. What changed, and the gates that hold it:
+
+- **F1, pre-build at `-j$PREBUILD_J` (default 8).** Safe only because the
+  closure's races were fixed at the rule: the `BIN + BIN_Output.txt` pairs
+  (proshim, proshimpg, byeres, plasma, ld, as) and the warm/process ascore
+  object pairs are multi-target PATTERN rules (the 3.81-portable grouped
+  target; spelling and the three constraints that shaped it are in the
+  Makefile comment above the generic `%.bin` rule), `ascore-warm-image`
+  depends on the objects its rule also stages, the PLASMA builders no longer
+  `cp` into the shared `build/inc` (one atomic-publish rule per header), and
+  `$(MERLIN32)` is `scripts/merlin32_locked.sh` (per-source-directory lock,
+  sidecar removed before unlock). **`scripts/check_prebuild_j.py`
+  (`make check-prebuild-j`, ON THE BOX, ~55 min) is the proof and is
+  ON-DEMAND: in no sweep and not in preflight, because it costs cold
+  builds.** Re-run it whenever a rule in the pre-build closure changes
+  shape; `--selftest` (its hermetic fixtures: a divergent race for the
+  byte oracle, an ungrouped two-output rule for the structural one) IS in
+  `check-sweep-par`. Byte-identical output is NOT proof of once-only: a
+  deterministic duplicate producer races and leaves identical bytes, so the
+  structural oracle counts recipe lines (a `SHELL=` wrapper) and a forced
+  dry run (`make -n -B`) catches an ungrouped pair whatever the timing.
+- **F2.** `box_gate.sh` no longer runs `make image play-image` before a
+  PARALLEL sweep (sweep_par.sh's pre-build builds both; `play-image` is
+  PHONY, so the first command built play.po twice). The serial loop and
+  single gates keep it.
+- **F3.** For the PARALLEL full sweep (`check-all-box-par`, not
+  BOX_DETACH; the serial loop and BOX_DETACH keep preflight before the
+  rsync) the order is: hash the shipped set (H0, `scripts/box_manifest.py`), rsync,
+  start the remote sweep AND `make preflight` together, re-hash (H1). A red
+  preflight, or H1 != H0 (preflight rewrote a synced file: kledger.py
+  --write regenerates docs/KLEDGER-TABLE.md), kills the remote sweep BY
+  PROCESS GROUP (`scripts/box_run.sh` runs under `setsid -w`;
+  `scripts/box_kill.sh` TERMs/KILLs the group and verifies with `pgrep -g`)
+  and exits 1. `make check-box-gate` (ON-DEMAND, from the Mac, needs the
+  box) is the teeth: the identity check, the verified kill, and the proof
+  that a local-ssh-only kill leaves survivors.
+- **F4.** `build/nas-selfmake.po` is a frozen base image, and
+  `check-nas-selfmake` boots a PRIVATE real-file copy write-through and
+  harvests from it (check_nas_librel.py; the shape of
+  check_nas_grow_guest.py:43). The serial group is gone.
+
 ### `play-image` is PHONY, and the parallel sweep raced on it (2026-09-16)
 
 The sporadic `make: *** [Makefile:1800: play-image] Bus error` reds in

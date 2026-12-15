@@ -23,6 +23,14 @@ A move within one parent directory uses ProDOS RENAME.
 Across directories or volumes, maux copies the data and then removes
 the source. Directory trees are handled recursively; replacement of
 a nonempty destination directory is refused.
+A FIFO moves as a FIFO (it is recreated, not read); moving one that a
+process has open, or any open file, is refused.
+When a FIFO replaces an existing destination file, the old file is set
+aside under the name MVASIDE in the same directory, the FIFO is created
+(with the source's creation date), and only then is the old file
+removed; if the create fails the old file is renamed back and the FIFO
+restored.  If a step of that rollback fails, mv says what was lost or
+left behind and exits non-zero.
 .TP
 .B \-f
 Do not prompt before replacing an existing destination.

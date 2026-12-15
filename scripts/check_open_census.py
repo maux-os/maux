@@ -30,8 +30,22 @@ LABEL` in the file, else the label's `dfb X` definition, else (a
 parmlist defined in another file of the same program, found through the
 `put` graph) OPEN_RO if the program ever stores it there.
 
+PLASMA TOOLS (AWK-LAND review F2).  A PLASMA program opens through
+FILEIO's a2open, whose count byte is a literal 3 (no intent) and which no
+`jsr SC_OPEN` scan can see.  awk therefore opens ONLY through `openx(path,
+count)` (src/awk/awknum.pla), and this gate reads src/awk and src/test/awk
+(PLA_DIRS): every `openx(` call is a site keyed `DEF:COUNT` (the enclosing
+`def` and the count argument as written: OPEN_RO / $83 is `ro`,
+OPEN_APPEND / $23 is `append`, OPEN_PLAIN / 3 is `none`; a second call with
+the same key is `#2`), listed in the census as `awk/FILE.pla DEF:COUNT
+CLASS reason`.  A count that is not one of those spellings, a
+`fileio:open(` or a raw `syscall($C8` anywhere in PLA_DIRS outside openx's
+own body is red: it would open with no intent and be invisible here.  nas,
+plasm and the other PLASMA tools are NOT in PLA_DIRS; they still open with
+no intent through FILEIO, unclassified.
+
 Self-test (every run): a planted unclassified site, a dropped entry and
-a flipped intent must each turn the gate red.
+a flipped intent must each turn the gate red, in assembler and in PLASMA.
 
 ASCII only.  Exit 0 green, 1 red (listed).
 """
@@ -59,6 +73,87 @@ def source_files(root):
     for d in ('src/bin', 'src/liba'):
         out += sorted(glob.glob(os.path.join(root, d, '*.s')))
     return out
+
+
+#: PLASMA tools whose opens are classified (see the docstring).
+PLA_DIRS = ('src/awk', 'src/test/awk')
+PLA_DEF = re.compile(r'^(?:export\s+)?def\s+(\w+)')
+PLA_CALL = re.compile(r'\bopenx\s*\(')
+PLA_BYPASS = re.compile(r'\bfileio\s*:\s*open\s*\(|\bsyscall\s*\(\s*\$[Cc]8\b')
+PLA_CLASS = {'OPEN_RO': 'ro', '$83': 'ro', 'OPEN_APPEND': 'append',
+             '$23': 'append', 'OPEN_PLAIN': 'none', '3': 'none'}
+
+
+def pla_files(root):
+    out = []
+    for d in PLA_DIRS:
+        out += sorted(glob.glob(os.path.join(root, d, '*.pla')))
+    return out
+
+
+def pla_code(line):
+    """PLASMA code part of a line: `//` opens a comment (no awk string
+    carries one)."""
+    return line.split('//', 1)[0]
+
+
+def pla_count_arg(code, at):
+    """The second argument of the call whose `(` is just before `at`, as
+    written, or None if the call does not close on this line."""
+    depth, args, cur = 1, [], ''
+    for ch in code[at:]:
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+            if depth == 0:
+                args.append(cur.strip())
+                return args[1] if len(args) == 2 else None
+        if ch == ',' and depth == 1:
+            args.append(cur.strip())
+            cur = ''
+        else:
+            cur += ch
+    return None
+
+
+def pla_sites(files):
+    """({(relfile, 'DEF:COUNT[#n]'): (lineno, class)}, [bypass problems])
+    for every PLASMA file in `files`."""
+    found, problems = {}, []
+    for f in files:
+        rel = os.path.relpath(f, ROOT) if f.startswith(ROOT) else f
+        cur, seen = '', {}
+        for i, raw in enumerate(open(f, errors='replace').read().splitlines(), 1):
+            code = pla_code(raw)
+            m = PLA_DEF.match(code)
+            if m:
+                cur = m.group(1)
+                if cur == 'openx':
+                    continue                    # the helper's own body
+            if cur == 'openx':
+                continue
+            if PLA_BYPASS.search(code):
+                problems.append(f'{rel}:{i}: opens without declaring an '
+                                f'intent (fileio:open / raw syscall $C8) -- '
+                                f'use openx(path, OPEN_RO|OPEN_APPEND|'
+                                f'OPEN_PLAIN)')
+            for c in PLA_CALL.finditer(code):
+                if code.lstrip().startswith(('def ', 'export def ', 'predef ')):
+                    continue
+                arg = pla_count_arg(code, c.end())
+                if arg not in PLA_CLASS:
+                    problems.append(f'{rel}:{i}: openx count {arg!r} is not '
+                                    f'OPEN_RO, OPEN_APPEND, OPEN_PLAIN or '
+                                    f'their literals -- the gate cannot '
+                                    f'classify it')
+                    continue
+                key = f'{cur}:{arg}'
+                seen[key] = seen.get(key, 0) + 1
+                if seen[key] > 1:
+                    key += f'#{seen[key]}'
+                found[(rel, key)] = (i, PLA_CLASS[arg])
+    return found, problems
 
 
 def sites(files):
@@ -231,8 +326,10 @@ def load_census(text):
     return cen
 
 
-def judge(files, census_text):
+def judge(files, census_text, pla=None):
     fails = []
+    pfound, pprob = pla_sites(pla_files(ROOT) if pla is None else pla)
+    fails += pprob
     byrel = {}
     for f in files:
         rel = os.path.relpath(f, ROOT) if f.startswith(ROOT) else f
@@ -269,13 +366,23 @@ def judge(files, census_text):
         if intent == 'none' and tok in ('OPEN_RO', 'OPEN_APPEND'):
             fails.append(f'{k[0]}:{ln}: census says {k[1]} is none but '
                          f'its parmlist count IS {tok}')
+    for k, (ln, cls) in sorted(pfound.items()):
+        if k not in cen:
+            fails.append(f'{k[0]}:{ln}: PLASMA open site {k[1]} is not in '
+                         f'scripts/open_census.txt -- classify it {cls} '
+                         f'with a reason')
+        elif cen[k][0] != cls:
+            fails.append(f'{k[0]}:{ln}: census says {k[1]} is {cen[k][0]} '
+                         f'but its count is a {cls} spelling')
     for k, v in sorted(cen.items()):
         if v[0] == 'bad':
             fails.append(f'open_census.txt: malformed {k[1]}: {v[1]!r}')
+        elif k in pfound:
+            continue
         elif k not in found:
             fails.append(f'open_census.txt: {k[0]} {k[1]} names no '
                          f'SC_OPEN site (stale)')
-    return fails, found, cen
+    return fails, {**found, **pfound}, cen
 
 
 def selftest(files, text):
@@ -357,6 +464,75 @@ def selftest(files, text):
         t = text + f'\n{p} NEWPARM append planted\n'
         if [x for x in judge(files + [p], t)[0] if p in x]:
             bad.append('a correctly classified append site failed')
+    bad += pla_selftest(files, text)
+    return bad
+
+
+def pla_selftest(files, text):
+    """The PLASMA class must be able to fail too: each defect planted, red."""
+    import tempfile
+    bad = []
+    pf = pla_files(ROOT)
+    pfound, _ = pla_sites(pf)
+    if not pfound:
+        return ['no PLASMA site found: the PLASMA class scans nothing']
+
+    def red(t, extra=None, what=''):
+        if not judge(files, t, pla=pf + (extra or []))[0]:
+            bad.append(what + ' did not fail')
+
+    def line_of(k):
+        f0 = k[0][4:]
+        return f'{f0} {k[1]} '
+    # a dropped entry (a site with no census line)
+    def site(key):
+        k = next((k for k in sorted(pfound) if k[1] == key), None)
+        if k is None:
+            bad.append(f'self-test needs the PLASMA site {key} to plant a '
+                       f'defect on, and the tree has none (a changed awk '
+                       f'open: the real run below reports it)')
+        return k
+    k = site('ostream:OPEN_APPEND')
+    if k:
+        red('\n'.join(l for l in text.splitlines()
+                      if not l.startswith(line_of(k))),
+            what='a dropped PLASMA entry')
+    # flipped classes: ro<-none, append<-none, none<-ro
+    for key, cls, to in (('loadfile:OPEN_RO', 'ro', 'none'),
+                         ('ostream:OPEN_APPEND', 'append', 'none'),
+                         ('ostream:OPEN_PLAIN', 'none', 'ro')):
+        k = site(key)
+        if not k:
+            continue
+        t = text.replace(line_of(k) + cls, line_of(k) + to, 1)
+        if t == text:
+            bad.append(f'PLASMA flip {key}: census line not found')
+        else:
+            red(t, what=f'a PLASMA site {key} flipped {cls}->{to}')
+    # a stale entry
+    red(text + '\nawk/awk6.pla gone:OPEN_RO ro planted\n', what='a stale PLASMA entry')
+    with tempfile.TemporaryDirectory() as d:
+        p = os.path.join(d, 'newtool.pla')
+
+        def plant(src, t=text):
+            with open(p, 'w') as fh:
+                fh.write(src)
+            return judge(files, t, pla=pf + [p])[0]
+        if not plant('def f(x)#1\n    return openx(x, OPEN_RO)\nend\n'):
+            bad.append('an unclassified new PLASMA openx site did not fail')
+        if not plant('def f(x)#1\n    return fileio:open(x)\nend\n'):
+            bad.append('a fileio:open call (no intent, invisible) did not fail')
+        if not plant('def f(x)#1\n    byte q[6]\n    return syscall($C8, @q)\nend\n'):
+            bad.append('a raw syscall($C8) open did not fail')
+        if not plant('def f(x, n)#1\n    return openx(x, n)\nend\n'):
+            bad.append('an openx with a variable count did not fail')
+        if [x for x in plant('def f(x)#1\n    // fileio:open(x) in a comment is fine\n'
+                             '    return openx(x, OPEN_RO)\nend\n',
+                             text + f'\n{p} f:OPEN_RO ro planted\n') if p in x]:
+            bad.append('a correctly classified PLASMA site failed')
+        if not plant('def f(x)#1\n    return openx(x, OPEN_APPEND)\nend\n',
+                     text + f'\n{p} f:OPEN_APPEND ro planted\n'):
+            bad.append('a PLASMA append site called ro did not fail')
     return bad
 
 
@@ -378,7 +554,8 @@ def main():
           f'classified ({ro} read-intent, {ap} append, '
           f'{len(found) - ro - ap} no-intent); self-test: dropped entry, '
           f'flipped intents (ro, append<->none), an append site with a wrong initializer and an unclassified site '
-          f'each fail')
+          f'each fail; PLASMA class (src/awk): dropped, stale, flipped, unclassified, fileio:open, raw $C8 '
+          f'and variable-count sites each fail')
     return 0
 
 

@@ -1,0 +1,45 @@
+//
+// awkp0.pla -- awk's parser overlay: imports and data.  The lexer (awk3.pla) and the parser
+// (awk4.pla), built as a module of their own by scripts/awkcat.py ovl, placed at OVBASE by
+// plascut (--overlay) and written to /usr/lib/AWKP; awk loads it, calls program(), and takes
+// the memory back.  docs/AWK-NOTES.md sec 14.
+//
+include "inc/cmdsys.plh"
+include "inc/fileio.plh"
+include "inc/awknum.plh"
+include "inc/awkc.plh"
+//
+// what the overlay uses of the main module
+//
+import awk
+    predef mal(n)#1, fre(q)#0, sdup(s)#1, smk(q, n)#1
+    predef fatal(msg)#0, refuse(name)#0, eput(s)#0, oflush(st)#0, die(code)#0
+    predef stkok(need)#1, varslot(s)#1, recomp(src)#1, scmp(a, b)#1, isdig(c)#1, isalp(c)#1, argstr(p)#1
+    byte emptystr
+    word nsrc, pk, pv
+    word vnm, vcl, nvars
+    word rbeg, rend, rmain
+end
+//
+// the overlay's own state
+//
+word tok, tokv, sc, sp, sn, sref, srcidx, lineno
+word tbuf, sbuf
+word pend
+word inbe                   // parsing a BEGIN or END action: next is a syntax error there
+// keywords: length, text, token, value
+byte kwtab[] = "BEGIN", T_BEGIN, 0, "END", T_END, 0, "if", T_IF, 0, "else", T_ELSE, 0
+byte         = "while", T_WHILE, 0, "for", T_FOR, 0, "do", T_DO, 0, "break", T_BREAK, 0
+byte         = "continue", T_CONT, 0, "next", T_NEXT, 0, "exit", T_EXIT, 0
+byte         = "delete", T_DELETE, 0, "in", T_IN, 0, "print", T_PRINT, 0
+byte         = "printf", T_PRINTF, 0, "getline", T_GETLINE, 0, "function", T_FUNCTION, 0
+byte         = "func", T_FUNCTION, 0, "return", T_RETURN, 0
+byte         = "length", T_BLT, B_LENGTH, "substr", T_BLT, B_SUBSTR, "index", T_BLT, B_INDEX
+byte         = "split", T_BLT, B_SPLIT, "sub", T_BLT, B_SUB, "gsub", T_BLT, B_GSUB
+byte         = "match", T_BLT, B_MATCH, "sprintf", T_BLT, B_SPRINTF
+byte         = "tolower", T_BLT, B_TOLOWER, "toupper", T_BLT, B_TOUPPER
+byte         = "int", T_BLT, B_INT, "sqrt", T_BLT, B_SQRT, "fflush", T_BLT, B_FFLUSH
+byte         = "exp", T_REFUSE, 0, "log", T_REFUSE, 0, "sin", T_REFUSE, 0
+byte         = "cos", T_REFUSE, 0, "atan2", T_REFUSE, 0, "rand", T_REFUSE, 0
+byte         = "srand", T_REFUSE, 0, "system", T_REFUSE, 0, "close", T_REFUSE, 0
+byte         = "nextfile", T_REFUSE, 0, "ENVIRON", T_REFUSE, 0, 0

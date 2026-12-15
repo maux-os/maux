@@ -216,6 +216,7 @@ PRC_PSTAT
 * refused ERR_INVAL, carry set, reported; nothing is opened.
 *---------------------------------------------------------------
 PRC_OPEN_INT
+            stz   PRC_NDFLG
             ldx   #OFTF_RO
             lda   PRC_PARM
             cmp   #OPEN_RO
@@ -223,7 +224,11 @@ PRC_OPEN_INT
             ldx   #OFTF_AP
             cmp   #OPEN_APPEND
             beq   :set
-            ldx   #0
+            cmp   #OPEN_AP_ND       ;FIFO-1: append, no wait
+            bne   :n1               ;for a reader; a plain file
+            inc   PRC_NDFLG         ;takes it as OPEN_APPEND
+            bra   :set
+:n1         ldx   #0
             cmp   #OPEN_RO_APP
             bne   :store
             lda   #ERR_INVAL
@@ -283,4 +288,259 @@ PRC_ADMIT
             dec   a
             ora   PRC_LENDX
 :tst        cmp   #1               ;carry set = refuse
+            rts
+
+*---------------------------------------------------------------
+* FIFO-1 stream B step 1 (docs/FIFO-1.md sec 3; docs/FIFO-1-
+* NOTES.md). A FIFO is a NODE ON DISK: an empty file of type
+* FIFO_FTYPE and aux type FIFO_ATYPE. open() never blocks; the
+* first READ/WRITE (or an open with declared intent) BINDS the
+* entry to the node's pipe slot, and an end waits there until
+* the other end has been seen (OFFF_MATCH, a latch that never
+* clears). Everything below is process context, masked.
+*---------------------------------------------------------------
+
+*-- PRC_ISNODE -- PML_GFI_PARMS holds a GET_FILE_INFO answer:
+*-- carry set iff it is FIFO_FTYPE / FIFO_ATYPE. Clobbers A.
+PRC_ISNODE
+            lda   PML_GFI_PARMS+MLI_GFI_ACC+1  ;(= FTYPE)
+            eor   #FIFO_FTYPE
+            bne   :n
+            lda   PML_GFI_PARMS+MLI_GFI_ATYPE
+            eor   #<FIFO_ATYPE
+            bne   :n
+            lda   PML_GFI_PARMS+MLI_GFI_ATYPE+1
+            eor   #>FIFO_ATYPE
+            bne   :n
+            sec
+            rts
+:n          clc
+            rts
+
+*-- FIFO_DETECT -- 3.1, after a successful ProDOS OPEN (the
+*-- raw refnum is in PRC_PARM+MLI_OPEN_REF, its buffer in
+*-- PRC_IOBUF_ID). A = 0 clc: an ordinary file, the raw refnum
+*-- still open. A = 1 clc: a NODE, the raw refnum CLOSED and its
+*-- buffer freed (a failed CLOSE quarantines the buffer instead
+*-- and fails the open with the CLOSE error). Carry set: failed,
+*-- reported, the first error kept, the raw refnum cleaned.
+FIFO_DETECT
+            lda   PRC_PARM+MLI_OPEN_REF
+            sta   PML_GTF_PARMS+MLI_REF
+            jsr   PMLI_GTF_CALL
+            bne   :fail
+            lda   PML_GTF_PARMS+MLI_EOFLO
+            ora   PML_GTF_PARMS+MLI_EOFHI
+            ora   PML_GTF_PARMS+MLI_EOFBANK
+            bne   :ord                 ;ALL 3 bytes: 256 B != 0
+            jsr   PRC_GFI_PATH
+            bne   :fail                ;error: not ordinary
+            jsr   PRC_ISNODE
+            bcc   :ord
+            lda   PRC_PARM+MLI_OPEN_REF
+            jsr   PCLS_RAWREF_A
+            bcs   :cfail
+            lda   PRC_IOBUF_ID
+            jsr   PRC_FR_IBF_A
+            lda   #1
+            clc
+            rts
+:ord        lda   #0
+            clc
+            rts
+:cfail      inc   K_QUAR_CNT
+            bra   :rep
+:fail       pha
+            lda   PRC_PARM+MLI_OPEN_REF
+            jsr   PCLS_RAWREF_A
+            bcs   :q
+            lda   PRC_IOBUF_ID
+            jsr   PRC_FR_IBF_A
+            bra   :p
+:q          inc   K_QUAR_CNT
+:p          pla
+:rep        jsr   PRC_FAIL_A
+            sec
+            rts
+
+*-- FIFO_FIRST -- PRC_OPEN, the first open of a node (access
+*-- from the GET_FILE_INFO answer). FIFO_JOIN -- X = entry
+*-- of an already-open node: no ProDOS call at all, access
+*-- copied from that entry. FIFO_OPEN -- A = the new entry's
+*-- OFT_FFLG, PRC_CANON/CANLEN = the node's identity. Reaches
+*-- PRC_OPEN_FD with the entry allocated; every failure here
+*-- allocated nothing.
+FIFO_FIRST
+            lda   PML_GFI_PARMS+MLI_GFI_ACC
+            and   #3
+            asl   a
+            asl   a
+            asl   a                    ;rd -> RDOK, wr -> WROK
+            ora   #OFFF_NAMED
+            bra   FIFO_OPEN
+FIFO_JOIN
+            lda   OFT_FFLG,x
+            and   #OFFF_ACC
+FIFO_OPEN
+            pha
+            lda   PRC_CANLEN
+            beq   :noid                ;3.2: no identity
+            lda   PRC_NDFLG
+            beq   :alloc
+            jsr   FIFO_FSLOT       ;AP_ND: a bound reader?
+            bcc   :nxio
+            tax
+            lda   PIPE_RREFS,x
+            bne   :alloc
+:nxio       pla
+            lda   #ERR_NXIO
+            jmp   PRC_FAIL_A
+:noid       pla
+            lda   #ERR_INVAL
+            jmp   PRC_FAIL_A
+:alloc      jsr   PALOBJ_FIFO
+            bcc   :got
+            pla
+            rts                        ;reported
+:got        sta   P_OBJ
+            pla
+            sta   OFT_FFLG,x
+            jsr   PRC_OFT_IDENT
+            jmp   PRC_OPEN_FD
+
+*-- FIFO_OB -- PRC_OPEN, a FIFO entry now holds an fd: a
+*-- declared intent binds it NOW ($83 read, $23/$27 write); no
+*-- intent stays an unbound OFT_FIFO. A failed bind closes it.
+FIFO_OB
+            lda   PRC_ROI
+            beq   :ret
+            bmi   :rd
+            lda   #OFT_PIPE_W
+            bra   :b
+:rd         lda   #OFT_PIPE_R
+:b          ldx   P_OBJ
+            jsr   FIFO_BIND
+            bcc   :ret
+            lda   K_RESULT
+            pha
+            jsr   PCLS_ONE_FD
+            pla
+            jmp   PRC_FAIL_A
+:ret        jmp   PRDOP_RETFD
+
+*-- FIFO_FSLOT -- PRC_CANON/PRC_CANLEN = a node identity:
+*-- carry set + A = the pipe slot a BOUND entry of that node
+*-- holds; carry clear if none does. Clobbers X, Y, P_PTR3.
+FIFO_FSLOT
+            ldx   #1
+:n          jsr   PRC_FIND_FROM
+            bcc   :ret
+            lda   OFT_TYPE,x
+            cmp   #OFT_FILE
+            bcc   :ok                  ;a pipe end
+            inx
+            bra   :n
+:ok         lda   OFT_PIPE,x
+            sec
+:ret        rts
+
+*-- FIFO_BIND -- 3.4. X = an OFT_FIFO entry, A = the end
+*-- (OFT_PIPE_R or _W). Checks the node's access ($4E), finds or
+*-- allocates the node's pipe slot (ERR_AGAIN: the entry stays
+*-- unbound), makes the entry that end, adds its OFT_REFCNT (not
+*-- 1) to the slot's refs, and on a meeting latches OFFF_MATCH
+*-- on every entry bound to the other end, then wakes that end's
+*-- channel. Carry clear: bound, X = the entry. Carry set:
+*-- reported, nothing changed.
+FIFO_BIND
+            sta   PFB_DIR
+            stx   PFB_X
+            asl   a
+            asl   a
+            asl   a                    ;R -> RDOK, W -> WROK
+            and   OFT_FFLG,x
+            bne   :allowed
+            lda   #MLIE_ACCESS
+            jsr   PRC_FAIL_A
+            sec
+            rts
+:allowed    jsr   PRC_ID_LOAD
+            jsr   FIFO_FSLOT
+            bcs   :have
+            jsr   PRC_ALLC_PIPE
+            bcs   :ret                 ;ERR_AGAIN, reported
+            lda   P_PIPE
+:have       sta   P_PIPE
+            ldx   PFB_X
+            sta   OFT_PIPE,x
+            lda   PFB_DIR
+            sta   OFT_TYPE,x
+            lda   OFT_REFCNT,x
+            ldy   P_PIPE
+            ldx   PFB_DIR
+            dex
+            bne   :isw
+            clc
+            adc   PIPE_RREFS,y
+            sta   PIPE_RREFS,y
+            lda   PIPE_WREFS,y         ;reader meets writers
+            beq   :done
+            ldx   #PIPE_WR_CHAN
+            bra   :match
+:isw        clc
+            adc   PIPE_WREFS,y
+            sta   PIPE_WREFS,y
+            lda   PIPE_RREFS,y         ;writer meets readers
+            beq   :done
+            ldx   #PIPE_RD_CHAN
+:match      phx
+            ldx   PFB_X
+            lda   OFT_FFLG,x
+            ora   #OFFF_MATCH
+            sta   OFT_FFLG,x
+            lda   #3
+            sec
+            sbc   PFB_DIR
+            sta   P_TMP                ;the other end's type
+            ldx   #1
+:m          lda   OFT_TYPE,x
+            cmp   P_TMP
+            bne   :nx
+            lda   OFT_PIPE,x
+            cmp   P_PIPE
+            bne   :nx
+            lda   OFT_FFLG,x
+            ora   #OFFF_MATCH
+            sta   OFT_FFLG,x
+:nx         inx
+            cpx   #OFT_COUNT
+            bne   :m
+            pla
+            clc
+            adc   P_PIPE
+            jsr   SCH_WAKEUP
+            jsr   PRC_SEL_CRBNK        ;(tick-ctx rule)
+:done       ldx   PFB_X
+            clc
+:ret        rts
+
+*-- PRC_NMWAIT -- a named pipe end whose other end has not been
+*-- seen WAITS. X = the OFT entry, P_PIPE = its slot, A = the
+*-- channel base (PIPE_RD_CHAN for a read, PIPE_WR_CHAN for a
+*-- write). Carry set: it blocked (PRC_BLCK_RTRY rewinds the
+*-- call; the caller returns). Carry clear: go on.
+PRC_NMWAIT
+            pha
+            lda   OFT_FFLG,x
+            and   #OFFF_NM
+            cmp   #OFFF_NAMED
+            bne   :go
+            pla
+            clc
+            adc   P_PIPE
+            jsr   PRC_BLCK_RTRY
+            sec
+            rts
+:go         pla
+            clc
             rts

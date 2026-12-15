@@ -73,6 +73,7 @@ EQU_ORDER = [
     'inc/mm.kbss0.equ',
     'inc/mm.kbss.equ',
     'inc/mm.lseg.equ',
+    'inc/mm.bseg.equ',
     'inc/sc.proc.equ',
     'inc/sc.status.equ',
     'inc/sc.file.equ',
@@ -108,6 +109,9 @@ EQU_ORDER = [
     'inc/readdir.equ',
     'inc/cptree.equ',
     'inc/regex.equ',
+    # EGREP B1 (2026-11-09): egrep's limits and opcodes; its bss
+    # module sizes `ds` cells from MARKMAX/PATAREASZ/PROGMAX.
+    'inc/egrep.equ',
 ]
 
 
@@ -281,6 +285,46 @@ def _dum_absolute(code, env):
         return None
 
 
+def _inline_bss_puts(lines, manifest):
+    """A manifest may `put` a same-directory BSS-ONLY file AFTER its
+    libabss.s put (src/bin/egrepbss.s: the arena + interface cells
+    shared with the test harnesses). That text IS the trailing
+    `dum LIBA_BSSEND` block, so it is spliced in where the put stood
+    and the ordinary extraction below turns it into the companion
+    bss module -- one source, no duplicate arena in the manifest.
+    Anything else (a put of a file that emits bytes) is left alone,
+    and stays body text."""
+    out = []
+    seen_libabss = False
+    for raw in lines:
+        code = raw.split(';')[0]
+        m = re.match(r'^\s+put\s+(\S+)', code)
+        if m and 'libabss.s' in m.group(1):
+            seen_libabss = True
+        elif m and seen_libabss and '/' not in m.group(1) \
+                and m.group(1).endswith('bss.s'):
+            path = os.path.join(os.path.dirname(manifest), m.group(1))
+            text = open(path, encoding='latin-1').read().split('\n')
+            depth, ok = 0, True
+            for t in text:
+                c = t.split(';')[0]
+                if not c.strip() or t.startswith('*'):
+                    continue
+                mn = c.split()[0] if c[0] in ' \t' else (
+                    c.split()[1] if len(c.split()) > 1 else '')
+                if mn == 'dum':
+                    depth += 1
+                elif mn == 'dend':
+                    depth -= 1
+                elif depth == 0 and mn not in ('equ', '=', 'err', 'lst'):
+                    ok = False
+            if ok and depth == 0:
+                out.extend(text)
+                continue
+        out.append(raw)
+    return out
+
+
 def generate_main(manifest, dsk=None, bss_chunk=7000):
     """A src/bin MANIFEST's REL-main form (S9 L3): the program's own
     text as one module, its liba `put`s replaced by EXT declarations
@@ -310,7 +354,8 @@ def generate_main(manifest, dsk=None, bss_chunk=7000):
     # KERNEL's sake, and 33 of 33 util mains stopped assembling.
     liba_defs = _liba_defs(manifest, peer_dir='src/liba')
 
-    lines = open(manifest, encoding='latin-1').read().split('\n')
+    lines = _inline_bss_puts(
+        open(manifest, encoding='latin-1').read().split('\n'), manifest)
     man_env = _equ_env(lines)
     body = []
     modules = []
@@ -539,6 +584,15 @@ def generate_main(manifest, dsk=None, bss_chunk=7000):
         env_lines = list(body) + list(bss_lines)
         for bp in body_mods:
             env_lines += open(bp, encoding='latin-1').read().split('\n')
+        # the manifest's own `put X.equ` files that are not on EQU_ORDER
+        # (inc/egrep.equ: sizes such as MARKMAX / PATAREASZ for `ds`)
+        for ln in lines:
+            em = re.match(r'^\s+put\s+(\S+\.equ)\b', ln.split(';')[0])
+            if em:
+                ep = os.path.normpath(os.path.join(os.path.dirname(manifest),
+                                                   em.group(1)))
+                if os.path.exists(ep):
+                    env_lines += open(ep, encoding='latin-1').read().split('\n')
         env = _equ_env(env_lines)
         items = []          # (emitted_size, [lines])
         pending = None      # a bare cell label awaiting its ` ds` line
@@ -892,10 +946,22 @@ def generate_kernel_main(manifest, kernel_names, listing=None,
             return False
         return True
 
+    norg = [0]
+
     def walk(path):
         for n, raw in enumerate(
                 open(path, encoding='latin-1').read().split('\n'), 1):
             code = raw.split(';')[0]
+            # a SECOND (and later) `org` of the MANIFEST is a segment
+            # run (KSEG, LSEG, BSEG): an event, so the first link
+            # name after it can be given its own `-s` (meta['seg_orgs'])
+            morg_ = re.match(r'^\s+org\s+(\S+)', code)
+            if morg_:
+                norg[0] += 1
+                if norg[0] >= 2:
+                    flush()
+                    events.append(('org', morg_.group(1)))
+                continue
             m = re.match(r'^\s+put\s+(\S+)', code)
             if m:
                 tgt = m.group(1)
@@ -980,7 +1046,19 @@ def generate_kernel_main(manifest, kernel_names, listing=None,
     # 14, 2026-09-01: the first manifests to INLINE libabss.s). They
     # become replicated literal equates instead, via seg_equ_lines.
     dum_syms = set()
+    seg_orgs = {}            # first link name after each org -> operand
+    org_of_seg = {}          # generated segment name -> its org operand
+    pending_org = None
     for kind, payload in events:
+        if kind == 'org':
+            pending_org = payload
+            continue
+        if pending_org is not None:
+            if kind == 'kmod':
+                seg_orgs[payload] = pending_org
+            else:
+                org_of_seg[f'{prefix}M{n_inline}'] = pending_org
+            pending_org = None
         if kind == 'kmod':
             link.append(payload)
             continue
@@ -1236,12 +1314,14 @@ def generate_kernel_main(manifest, kernel_names, listing=None,
                         f'{SEG_SPLIT}B window')
                 chunks.append(lines[start:last_fit])
                 start = last_fit
-        for chunk in chunks:
+        for ci_, chunk in enumerate(chunks):
             if len(chunks) > 1:
                 cname = f'{prefix}M{n_inline}'
                 n_inline += 1
             else:
                 cname = name
+            if ci_ == 0 and name in org_of_seg:
+                seg_orgs[cname] = org_of_seg[name]
             with tempfile.NamedTemporaryFile('w', suffix='.s',
                                              delete=False) as tf:
                 tf.write('\n'.join(
@@ -1420,7 +1500,7 @@ def generate_kernel_main(manifest, kernel_names, listing=None,
             raise SystemExit(f'{rel}: segment {name}: exported symbols '
                              f'never defined: {sorted(ent_set)}')
         segments.append((name, '\n'.join(out) + '\n'))
-    return segments, {'link': link}
+    return segments, {'link': link, 'seg_orgs': seg_orgs}
 
 
 def generate_split_main(manifest, listing, split_at, dsk=None):

@@ -224,6 +224,7 @@ docs/SELFHOST-CONVERSION.md phase 1):
 | `ERR_CHILD` | `$E3` | no child processes -- wait() with none outstanding |
 | `ERR_AGAIN` | `$E4` | bank exhaustion on spawn (ARCHITECTURE.md's EAGAIN-style ruling) |
 | `ERR_PIPE` | `$E5` | write() to a pipe with no reader |
+| `ERR_NXIO` | `$EC` | no such device or address: an `OPEN_AP_ND` (`$27`) of a FIFO node with no reader attached (docs/FIFO-1.md 3.3). (`$EB` is `ERR_NOEXEC`.) |
 | `ERR_NFILE` | `$E9` | file table overflow (V7 ENFILE): the system-wide open-file table (`OFT_COUNT`) is full, or the io_buffer pool is empty with nothing lendable in it. Before 2026-09-07 both cases came back as `ERR_AGAIN`, and utilities printed `cannot open` on a file that exists (docs/IOBUF-LENDING.md) |
 | `ERR_PRODOS_UNWIRED` | `$E6` | a file-call number reached `PRODOS_DELEGATE`, which task #11 has not yet wired to real MLI |
 
@@ -294,6 +295,7 @@ fill, 0 or 3 is today's open), stores 3 back before the MLI sees it, and:
   Devices, pipes and block devices ignore it. sh `>>`, `exec N>>`,
   `tee -a` and nohup's `nohup.out` declare it; counts 3 and `$83` are
   unchanged;
+* **FIFO-1 (2026-11-05): FIFO nodes.** A file of type `$F1`, aux `$F1F0` and EOF 0 is a FIFO NODE: the kernel finds out when it opens it (one GET_EOF after the ProDOS OPEN, and for an empty file one GET_FILE_INFO) and does not read or write the disk for it again. open() never blocks: `$83` binds a read end now, `$23` a write end now, `$27` (`OPEN_AP_ND`) a write end now or `ERR_NXIO` when no reader is attached, and count 3 (no intent) is an `OFT_FIFO` (type 5, `FDST_FIFO`) entry that binds at its first READ (read end), WRITE or SET_EOF (write end). A bound end waits in READ/WRITE until the other end has been seen (a latch that never clears); after that it is a pipe. GET_EOF answers 0; SET_MARK/GET_MARK fail as on a pipe; rm/rename/SET_FILE_INFO of a node with any entry are refused `$50`; spawn refuses a node `$4E`. mkfifo(1) makes one.
 * a reader whose mark is above the live EOF (the writer truncated) reads
   0 bytes with no error, GET_MARK still returns the mark, GET_EOF works,
   and a legal SET_MARK recovers it;
@@ -569,6 +571,28 @@ docs/SLEEP-1-NOTES.md). The brief calls it SYS_SLEEPUNTIL; the house's
   `census` row.
 * init does not use it: its back-off stays a bounded SYS_TICK poll,
   because a process blocked on a dead clock cannot run its fallback.
+
+### Item 15 -- SYS_BSTORE (27): **a kernel page store in RamWorks banks**
+(KBANK, 2026-11-08; the spec is docs/KBANK.md, the numbers
+docs/KBANK-NOTES.md). The client is maux-works (hosted AppleWorks).
+
+* **Parameter:** a 6-byte block in the caller's `$0200-$BEFF`: +0 op
+  (0 INFO, 1 GROW, 2 READ, 3 WRITE, 4 RELEASE), +1/+2 page (low byte
+  first), +3 bufpage (`$02-$BE`), +4 owned and +5 avail (OUT, every
+  successful op).
+* **Result:** C clear, A = the owned count (INFO, GROW), 0 (READ,
+  WRITE) or the banks freed (RELEASE). The return patches only A and
+  carry, so the counts ride in the parm block. ERR_INVAL for a bad op,
+  a page at or past owned x 190, a bufpage outside `$02-$BE`, a parm
+  span outside `$0200-$BEFF` or touching the buffer page; ERR_NOMEM for
+  a GROW with no bank. No error writes a byte of any bank.
+* **Mapping:** store page p is the owner's (p div 190)-th bank, at
+  `$0200 + (p mod 190) * 256`.
+* **Cleanup:** RELEASE, or the reap when the owner dies (KBS_FREEALL,
+  idempotent). `bye` is outside the contract.
+* **Where:** `kbstore.s` in the play kernel only; every other image
+  puts `kbstores.s`, whose slot 27 answers ERR_NOSYS (KSPACE3 sec 5).
+* **Gate:** check-kbstore; sabotage run teeth_kbstore.py.
 
 ---
 

@@ -404,7 +404,13 @@ PRINTARGFILE
             ldx   #>CHRSTR
 :tstr       jsr   PRINTTSTR
             bra   :typedone
-:notchr     lda   GFIPARM_FTYP
+:notchr     jsr   LS_ARGNODE        ;FIFO-1: `FIF` for a node
+            bcc   :plain
+            lda   #<FIFSTR
+            ldx   #>FIFSTR
+            jsr   PRINTTSTR
+            bra   :typedone
+:plain      lda   GFIPARM_FTYP
             jsr   PRINTTYPE
 :typedone   lda   #$A0
             ldx   #FD_STDOUT
@@ -441,9 +447,13 @@ PRINTARGSUF lda   FFLAG
             cmp   #STYP_DIR
             beq   :slash
             cmp   #$0F
-            bne   :done
+            bne   :notdir
 :slash      lda   #$AF
-            ldx   #FD_STDOUT
+            bra   :put
+:notdir     jsr   LS_ARGNODE        ;FIFO-1: -F marks a node `|`
+            bcc   :done
+            lda   #"|"+$80
+:put        ldx   #FD_STDOUT
             jsr   PUTC
 :done       rts
 

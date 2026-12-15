@@ -27,8 +27,8 @@ and get stated, not hidden (sec 5).
 
 | kind | count | what it is |
 |---|---:|---|
-| implemented utility | 85 | all 83 Makefile utilities plus separately built nas and ld |
-| not-applicable stub | 63 | a POSIX utility ruled out, and why |
+| implemented utility | 95 | all 91 Makefile utilities plus the separately built nas, ld, plasm and awk |
+| not-applicable stub | 62 | a POSIX utility ruled out, and why |
 | licence notices | 1 | required notices, readable with `man licenses` |
 | house tool | category, not an additional count | maux-specific tools also need pages; a historical namesake is not automatically a suitable source |
 
@@ -92,7 +92,7 @@ so plainly, in the page, not only in `docs/POSIX-GAPS.md`. Existing
 examples worth copying: `exec` runs and then exits because there is no
 exec syscall; `times` reports elapsed in field one and structural
 zeros in the rest because there is no per-process accounting; `grep`
-is BRE-only by ruling; `more -A` is a private flag.
+is BRE, and `grep -E` hands off to egrep; `more -A` is a private flag.
 
 The ledger (`docs/POSIX-GAPS.md`) and the scoreboard
 (`docs/POSIX-CONFORMANCE.md`) are the maintainer's record. The page is
@@ -210,7 +210,7 @@ each page must stand alone.
 ## 11. Gating
 
 `make check-man` derives the command roster from Makefile UTILS plus the
-separately built nas and ld, rejects missing pages or unavailable stubs for
+separately built nas, ld, plasm and awk, rejects missing pages or unavailable stubs for
 implemented commands, checks required sections, ASCII, ProDOS page names,
 provenance headers and current nonempty renders. Its mutation tests prove
 that missing pages, false stubs, absent sections and missing licences fail.

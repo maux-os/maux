@@ -42,6 +42,9 @@ PRC_ALLC_PIPE
 PALOBJ_R
             lda   #OFT_PIPE_R
             bra   PALOBJ_TYPED
+PALOBJ_FIFO
+            lda   #OFT_FIFO            ;FIFO-1: no slot, no pipe
+            bra   PALOBJ_TYPED         ;ref yet (3.3 step 2)
 PALOBJ_W
             lda   #OFT_PIPE_W
 PALOBJ_TYPED
@@ -61,6 +64,8 @@ PALOBJ_TYPED
             lda   #1
             sta   OFT_REFCNT,x
             lda   P_TMP
+            cmp   #OFT_FIFO
+            beq   :fifo
             cmp   #OFT_PIPE_R
             bne   :w
             lda   PIPE_RREFS,y
@@ -75,6 +80,8 @@ PALOBJ_TYPED
 :ret        txa
             clc
             rts
+:fifo       stz   OFT_PIPE,x           ;(P_PIPE is stale)
+            bra   :ret
 :none       lda   #ERR_AGAIN
             jsr   PRC_FAIL_A
             sec
@@ -246,6 +253,7 @@ PRC_DEC_OBJ
             sta   OFT_PIPE,x
             sta   OFT_REFNUM,x
             sta   OFT_IOBUF,x
+            sta   OFT_FFLG,x       ;FIFO-1: NAMED/MATCH die
             cpx   K_ROOWN          ;OPEN-RO: the holder is gone
             bne   :done
             sta   K_ROOWN
@@ -464,6 +472,17 @@ PRC_ANYPARKED
 *-- way, in PRC_FILE_BUSY, which canonicalises the INCOMING path
 *-- before comparing. Stamps the LRU. X preserved.
 PRC_OFT_SETP
+            jsr   PRC_OFT_IDENT
+            lda   PRC_PATHBUF+1
+            cmp   #"/"+$80
+            beq   :r
+            lda   OFT_PIPE,x       ;FIFO-1 3.2: the PIN is for
+            ora   #OFTF_PIN        ;OFT_FILE only: for a pipe
+            sta   OFT_PIPE,x       ;end OFT_PIPE is the INDEX
+:r          rts
+*-- PRC_OFT_IDENT -- the identity copy and the LRU stamp,
+*-- shared with the FIFO entry (no pin). X preserved.
+PRC_OFT_IDENT
             jsr   PRC_OFT_SLOTP
             ldy   #0
 :cp         lda   PRC_CANON,y
@@ -473,13 +492,7 @@ PRC_OFT_SETP
             bne   :cp
             lda   PRC_CANLEN       ;0: no identity, the copy
             sta   (P_PTR3)         ;above was junk
-            lda   PRC_PATHBUF+1
-            cmp   #"/"+$80
-            beq   :stamp
-            lda   OFT_PIPE,x
-            ora   #OFTF_PIN
-            sta   OFT_PIPE,x
-:stamp      ldy   #OFT_SLOT_MRK    ;OPEN-RO: a joiner starts at
+            ldy   #OFT_SLOT_MRK    ;OPEN-RO: a joiner starts at
             lda   #0               ;mark 0
             sta   (P_PTR3),y
             iny
@@ -746,16 +759,7 @@ PRC_UNPARK
 *-- PRC_CANON (the caller's scan is over by now).
 PRC_ROMATES
             ldx   PRC_LENDX
-            jsr   PRC_OFT_SLOTP
-            ldy   #0
-            lda   (P_PTR3)
-            sta   PRC_CANLEN
-:cp         lda   (P_PTR3),y
-            sta   PRC_CANON,y
-            iny
-            cpy   PRC_CANLEN
-            bcc   :cp
-            beq   :cp
+            jsr   PRC_ID_LOAD
             ldx   #1
 :next       jsr   PRC_FIND_FROM
             bcc   :done
@@ -769,6 +773,42 @@ PRC_ROMATES
 :skip       inx
             bra   :next
 :done       rts
+
+*-- PRC_ID_LOAD -- X = an OFT entry: PRC_CANLEN/PRC_CANON := its
+*-- saved identity. X preserved; clobbers A, Y, P_PTR3.
+PRC_ID_LOAD
+            jsr   PRC_OFT_SLOTP
+            ldy   #0
+            lda   (P_PTR3)
+            sta   PRC_CANLEN
+:cp         lda   (P_PTR3),y
+            sta   PRC_CANON,y
+            iny
+            cpy   PRC_CANLEN
+            bcc   :cp
+            beq   :cp
+            rts
+
+*-- PRC_ISID -- X = an OFT entry: carry set if it bears an
+*-- identity the busy/join scans must see: a file, a FIFO entry,
+*-- or a pipe end with OFFF_NAMED (an anonymous end's identity
+*-- bytes are stale, so the test is type and flag, not length).
+*-- Scans that ask about FILES (park victim, ANYPARKED) stay
+*-- file-only. X preserved.
+PRC_ISID
+            lda   OFT_TYPE,x
+            cmp   #OFT_FIFO
+            beq   :y
+            cmp   #OFT_FILE
+            beq   :y
+            bcs   :n                   ;OFT_BLK
+            lda   OFT_FFLG,x           ;a free slot reads 0
+            lsr   a
+            rts                        ;carry = NAMED
+:y          sec
+            rts
+:n          clc
+            rts
 
 *-- PRC_PARK_ONE -- park the least-recently-used resident,
 *-- unpinned OFT_FILE entry. Carry clear = one buffer freed.
@@ -891,9 +931,8 @@ PRC_FILE_FIND
 PRC_FIND_FROM
 :scan       cpx   #OFT_COUNT
             beq   :nomatch
-            lda   OFT_TYPE,x
-            cmp   #OFT_FILE
-            bne   :next
+            jsr   PRC_ISID
+            bcc   :next
             jsr   PRC_OFT_SLOTP
             lda   (P_PTR3)
             beq   :next                ;pinned, no identity
@@ -939,9 +978,8 @@ PRC_ANCESTBSY
             ldx   #1
 :scan       cpx   #OFT_COUNT
             beq   :nomatch
-            lda   OFT_TYPE,x
-            cmp   #OFT_FILE
-            bne   :next
+            jsr   PRC_ISID
+            bcc   :next
             jsr   PRC_OFT_SLOTP
             lda   (P_PTR3)             ;saved length L
             beq   :next

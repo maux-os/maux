@@ -60,6 +60,14 @@ PRC_ARGV_STR   equ   $0300       ;packed NUL-terminated strings
 * --    the image leave $0200-$07FF to the period software
 * --    that believes it owns it.
 * --
+* -- SH-ARGCOPY (2026-11-06) IS THE PER-PROGRAM REUSE, by sh
+* -- alone: it keeps argv where the kernel staged it and puts
+* -- its history ring on the top of the window ($0600-$07FF),
+* -- where only the environment's strings were, after ENV_IMPORT
+* -- has copied them out. No ABI change. The system-wide move
+* -- waits on an environment-cap ruling and an initial-extent
+* -- design (docs/SH-ARGCOPY.md sec 7).
+* --
 * -- ESCAPE HATCH, if it ever bites: stage low as now, then have
 * -- crt0 relocate argv/envp into the heap and release the
 * -- window. One copy, size unbounded, PCB_BRK already exists.

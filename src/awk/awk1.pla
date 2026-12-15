@@ -1,0 +1,569 @@
+//
+// awk1.pla -- natives, the allocator, strings and value cells.
+// (Concatenated after awk0.pla by scripts/awkcat.py; docs/AWK-NOTES.md sec 14.)
+//
+// Native scratch: zero page $7A-$89 (the engine and the number layer use $34-$79
+// and are never live at the same time as these leaf routines).
+//
+asm equates
+        !cpu    65c02
+        !SOURCE "vmsrc/plvmzp.inc"
+NS0     = $7A
+NS1     = $7B
+NS2     = $7C
+NS3     = $7D
+NP0     = $7E
+NP1     = $80
+NP2     = $82
+NS4     = $84
+NS5     = $85
+NP3     = $86
+ENGB    = $A580
+SMIN    = $10                   ; the lowest 6502 stack pointer the process may reach
+EMIN    = 12                    ; free entries the PLASMA evaluation stack must still have (it holds 32)
+FFLOOR  = $1450                 ; and the PLASMA frame stack above this: the seed's bss ends at $13AC, the rest is the reserve for the frames of the leaf calls below a check (bltin 38, dosub 32, fmtgo 33, fmtnum 18 ...)
+end
+//
+// From here to the end of the data segment is native code and nothing else (no variable lives in it):
+// plascut (--immutable-native AWK) does not keep a pristine copy of it for a warm respawn.
+//
+export asm ckdataend()#0
+end
+//
+// the names of the special variables, in slot order, Pascal strings (constant: kept here so a warm
+// respawn needs no pristine copy of them)
+//
+asm spnames()#0
+        !BYTE 2
+        !TEXT "NF"
+        !BYTE 2
+        !TEXT "NR"
+        !BYTE 3
+        !TEXT "FNR"
+        !BYTE 2
+        !TEXT "FS"
+        !BYTE 3
+        !TEXT "OFS"
+        !BYTE 3
+        !TEXT "ORS"
+        !BYTE 2
+        !TEXT "RS"
+        !BYTE 8
+        !TEXT "FILENAME"
+        !BYTE 6
+        !TEXT "SUBSEP"
+        !BYTE 6
+        !TEXT "RSTART"
+        !BYTE 7
+        !TEXT "RLENGTH"
+        !BYTE 7
+        !TEXT "CONVFMT"
+        !BYTE 4
+        !TEXT "OFMT"
+        !BYTE 4
+        !TEXT "ARGC"
+        !BYTE 4
+        !TEXT "ARGV"
+end
+//
+// scmp(a, b) -- compare two Pascal strings bytewise, unsigned: -1, 0, 1.
+//
+export asm scmp(a, b)#1
+        LDA     ESTKL+1,X
+        STA     NP0
+        LDA     ESTKH+1,X
+        STA     NP0+1
+        LDA     ESTKL,X
+        STA     NP1
+        LDA     ESTKH,X
+        STA     NP1+1
+        INX
+        LDY     #0
+        LDA     (NP0),Y
+        STA     NS0
+        LDA     (NP1),Y
+        STA     NS1
+        CMP     NS0
+        BCC     +
+        LDA     NS0
++       STA     NS2
+-       CPY     NS2
+        BEQ     SCLEN
+        INY
+        LDA     (NP0),Y
+        CMP     (NP1),Y
+        BEQ     -
+        BCC     SCLT
+        BCS     SCGT
+SCLEN   LDA     NS0
+        CMP     NS1
+        BEQ     SCEQ
+        BCC     SCLT
+SCGT    LDA     #1
+        LDY     #0
+        BRA     SCRET
+SCLT    LDA     #$FF
+        TAY
+        BRA     SCRET
+SCEQ    LDA     #0
+        TAY
+SCRET   STA     ESTKL,X
+        STY     ESTKH,X
+        RTS
+end
+//
+// outconv(src, dst, n) -- n bytes (0-255) of low ASCII to maux text: bit 7 set,
+// LF becomes CR ($8D).
+//
+asm outconv(src, dst, n)#0
+        LDA     ESTKL+2,X
+        STA     NP0
+        LDA     ESTKH+2,X
+        STA     NP0+1
+        LDA     ESTKL+1,X
+        STA     NP1
+        LDA     ESTKH+1,X
+        STA     NP1+1
+        LDA     ESTKL,X
+        STA     NS0
+        INX
+        INX
+        INX
+        LDY     #0
+-       CPY     NS0
+        BEQ     ++
+        LDA     (NP0),Y
+        CMP     #$0A
+        BNE     +
+        LDA     #$0D
++       ORA     #$80
+        STA     (NP1),Y
+        INY
+        BRA     -
+++      RTS
+end
+//
+// stkok(need) -- 1 while both stacks have room: the 6502 stack has at least need bytes above
+// SMIN, below which the process stack page is not safe to use (measured: the third level of
+// corruption below $10), and the PLASMA frame pointer (IFP, $E0) is at least FFLOOR.  The
+// recursive routines call it on entry and refuse "program too deeply nested" instead of
+// running a stack over its end; rmatch asks for more, the regex engine recurses.
+//
+export asm stkok(need)#1
+        LDA     ESTKL,X
+        STA     NS1
+        STX     NS0
+        CPX     #EMIN
+        BCC     SKBAD
+        TSX
+        TXA
+        LDX     NS0
+        SEC
+        SBC     NS1
+        BCC     SKBAD
+        CMP     #SMIN
+        BCC     SKBAD
+        LDY     #0
+        LDA     $E1
+        CMP     #>FFLOOR
+        BCC     SKBAD
+        BNE     SKOK
+        LDA     $E0
+        CMP     #<FFLOOR
+        BCC     SKBAD
+SKOK    LDA     #1
+        BRA     SKRET
+SKBAD   LDA     #0
+        TAY
+SKRET   STA     ESTKL,X
+        STY     ESTKH,X
+        RTS
+end
+//
+// rdscan(src, n, dst, lim, rs, st) -- the inner loop of a record read.  Takes bytes from src (n
+// of them, at most 255), masks bit 7, turns CR into LF and swallows the LF of a CRLF, and stores
+// them at dst until the record separator rs (consumed, not stored) or until lim bytes are stored.
+// st is a four-byte state: [0] the last byte was a CR (kept between calls), and on return
+// [1] bytes taken from src, [2] bytes stored, [3] 0 = src ran out, 1 = the record ended,
+// 2 = more than lim bytes in the record.
+//
+asm rdscan(src, n, dst, lim, rs, st)#0
+        LDA     ESTKL+5,X
+        STA     NP0
+        LDA     ESTKH+5,X
+        STA     NP0+1
+        LDA     ESTKL+4,X
+        STA     NS0
+        STA     NS4
+        LDA     ESTKL+3,X
+        STA     NP1
+        LDA     ESTKH+3,X
+        STA     NP1+1
+        LDA     ESTKL+2,X
+        STA     NS2
+        LDA     ESTKL+1,X
+        STA     NS3
+        LDA     ESTKL,X
+        STA     NP2
+        LDA     ESTKH,X
+        STA     NP2+1
+        STZ     NS1
+RDLP    LDA     NS0
+        BEQ     RDMORE
+        DEC     NS0
+        LDA     (NP0)
+        INC     NP0
+        BNE     +
+        INC     NP0+1
++       AND     #$7F
+        LDY     #0
+        CMP     #13
+        BNE     RDNC
+        LDA     #1
+        STA     (NP2),Y
+        LDA     #10
+        BRA     RDCHK
+RDNC    CMP     #10
+        BNE     RDCLR
+        LDA     (NP2),Y
+        BEQ     RDLF
+        LDA     #0
+        STA     (NP2),Y
+        BRA     RDLP
+RDLF    LDA     #10
+        BRA     RDCHK
+RDCLR   PHA
+        LDA     #0
+        STA     (NP2),Y
+        PLA
+RDCHK   CMP     NS3
+        BEQ     RDEND
+        STA     NS5
+        LDA     NS1
+        CMP     NS2
+        BCS     RDLONG
+        LDA     NS5
+        STA     (NP1)
+        INC     NP1
+        BNE     +
+        INC     NP1+1
++       INC     NS1
+        BRA     RDLP
+RDEND   LDA     #1
+        BRA     RDFIN
+RDLONG  LDA     #2
+        BRA     RDFIN
+RDMORE  LDA     #0
+RDFIN   LDY     #3
+        STA     (NP2),Y
+        LDA     NS4
+        SEC
+        SBC     NS0
+        LDY     #1
+        STA     (NP2),Y
+        LDA     NS1
+        INY
+        STA     (NP2),Y
+        TXA
+        CLC
+        ADC     #6
+        TAX
+        RTS
+end
+//
+// fldsplit(src, n, mode, dst, cells) -- split the n bytes (0-255) at src into fields.  mode 0:
+// runs of blank, tab, LF separate (leading and trailing runs are dropped); mode c: the character c
+// separates, every separator counts (an empty record has no fields, "a,," has three).  Each field
+// is stored at dst as a Pascal string with a NUL after it, and the cell for field i (cells is the
+// address of cell 1, 13 bytes apart) is set to F_STR|F_MAYBE with the string pointer.  The cells
+// must be clean (no owned string).  Returns the field count, or $FF if there are more than 40.
+//
+asm fldsplit(src, n, mode, dst, cells)#1
+        LDA     ESTKL+4,X
+        STA     NP0
+        LDA     ESTKH+4,X
+        STA     NP0+1
+        LDA     ESTKL+3,X
+        STA     NS0
+        LDA     ESTKL+2,X
+        STA     NS2
+        LDA     ESTKL+1,X
+        STA     NP1
+        LDA     ESTKH+1,X
+        STA     NP1+1
+        LDA     ESTKL,X
+        STA     NP2
+        LDA     ESTKH,X
+        STA     NP2+1
+        INX
+        INX
+        INX
+        INX
+        STZ     NS1
+        LDA     NS2
+        BEQ     SPLOOP
+        LDA     NS0
+        BEQ     SPDN0
+        BRA     SPSTART
+SPDN0   LDA     NS1
+        STA     ESTKL,X
+        STZ     ESTKH,X
+        RTS
+SPLOOP  LDA     NS2
+        BNE     SPSTART
+SPSKIP  LDA     NS0
+        BEQ     SPDN0
+        LDA     (NP0)
+        CMP     #32
+        BEQ     SPNEXT
+        CMP     #9
+        BEQ     SPNEXT
+        CMP     #10
+        BNE     SPSTART
+SPNEXT  INC     NP0
+        BNE     +
+        INC     NP0+1
++       DEC     NS0
+        BRA     SPSKIP
+SPSTART LDA     NP1
+        STA     NP3
+        LDA     NP1+1
+        STA     NP3+1
+        INC     NP1
+        BNE     +
+        INC     NP1+1
++       STZ     NS3
+SPCPY   LDA     NS0
+        BEQ     SPFIN
+        LDA     (NP0)
+        LDY     NS2
+        BNE     SPCHR
+        CMP     #32
+        BEQ     SPFIN
+        CMP     #9
+        BEQ     SPFIN
+        CMP     #10
+        BEQ     SPFIN
+        BRA     SPSTO
+SPCHR   CMP     NS2
+        BEQ     SPFIN
+SPSTO   STA     (NP1)
+        INC     NP1
+        BNE     +
+        INC     NP1+1
++       INC     NS3
+        INC     NP0
+        BNE     +
+        INC     NP0+1
++       DEC     NS0
+        BRA     SPCPY
+SPRLP   BRA     SPLOOP
+SPRST   BRA     SPSTART
+SPFIN   LDA     NS3
+        STA     (NP3)
+        LDA     #0
+        STA     (NP1)
+        INC     NP1
+        BNE     +
+        INC     NP1+1
++       LDY     #0
+        LDA     #6
+        STA     (NP2),Y
+        INY
+        LDA     NP3
+        STA     (NP2),Y
+        INY
+        LDA     NP3+1
+        STA     (NP2),Y
+        CLC
+        LDA     NP2
+        ADC     #13
+        STA     NP2
+        BCC     +
+        INC     NP2+1
++       INC     NS1
+        LDA     NS1
+        CMP     #41
+        BCS     SPERR
+        LDA     NS2
+        BEQ     SPRLP
+        LDA     NS0
+        BEQ     SPDONE
+        INC     NP0
+        BNE     +
+        INC     NP0+1
++       DEC     NS0
+        BRA     SPRST
+SPERR   LDA     #$FF
+        BRA     SPRET
+SPDONE  LDA     NS1
+SPRET   STA     ESTKL,X
+        STZ     ESTKH,X
+        RTS
+end
+//
+// hibit(src, dst, n) -- n bytes (0-255) at src to dst with bit 7 set, then a NUL: the liba
+// regex engine compares maux (high-bit) text, awk keeps low ASCII.  src = dst is allowed.
+//
+asm hibit(src, dst, n)#0
+        LDA     ESTKL+2,X
+        STA     NP0
+        LDA     ESTKH+2,X
+        STA     NP0+1
+        LDA     ESTKL+1,X
+        STA     NP1
+        LDA     ESTKH+1,X
+        STA     NP1+1
+        LDA     ESTKL,X
+        STA     NS0
+        INX
+        INX
+        INX
+        LDY     #0
+-       CPY     NS0
+        BEQ     +
+        LDA     (NP0),Y
+        ORA     #$80
+        STA     (NP1),Y
+        INY
+        BRA     -
++       LDA     #0
+        STA     (NP1),Y
+        RTS
+end
+//
+// hashstr(p, size) -- the oracle's hash of the Pascal string at p, modulo size:
+// hashval = c + 31 * hashval in 32 bits, then % size.  Result 0 .. size-1.
+//
+asm hashstr(p, size)#1
+        LDA     ESTKL+1,X
+        STA     NP0
+        LDA     ESTKH+1,X
+        STA     NP0+1
+        LDA     ESTKL,X
+        STA     NP1
+        LDA     ESTKH,X
+        STA     NP1+1
+        INX
+        LDA     #0
+        STA     NP2
+        STA     NP2+1
+        STA     NS0
+        STA     NS1
+        LDY     #0
+        LDA     (NP0),Y
+        STA     NS2
+HSLOOP  LDA     NS2
+        BEQ     HSMOD
+        DEC     NS2
+        INY
+        ; h = h * 31 + c  ==  (h << 5) - h + c
+        LDA     NS1
+        PHA
+        LDA     NS0
+        PHA
+        LDA     NP2+1
+        PHA
+        LDA     NP2
+        PHA
+        LDA     #5
+        STA     NS3
+HSSH    ASL     NP2
+        ROL     NP2+1
+        ROL     NS0
+        ROL     NS1
+        DEC     NS3
+        BNE     HSSH
+        SEC
+        PLA
+        STA     NS3
+        LDA     NP2
+        SBC     NS3
+        STA     NP2
+        PLA
+        STA     NS3
+        LDA     NP2+1
+        SBC     NS3
+        STA     NP2+1
+        PLA
+        STA     NS3
+        LDA     NS0
+        SBC     NS3
+        STA     NS0
+        PLA
+        STA     NS3
+        LDA     NS1
+        SBC     NS3
+        STA     NS1
+        ; h += c
+        LDA     (NP0),Y
+        CLC
+        ADC     NP2
+        STA     NP2
+        BCC     HSLOOP
+        INC     NP2+1
+        BNE     HSLOOP
+        INC     NS0
+        BNE     HSLOOP
+        INC     NS1
+        BRA     HSLOOP
+HSMOD   ; remainder of the 32-bit h (NS1:NS0:NP2+1:NP2) by size (NP1): restoring division
+        LDA     #0
+        STA     NS2
+        STA     NS3
+        LDA     #32
+        STA     NP0
+HSDIV   ASL     NP2
+        ROL     NP2+1
+        ROL     NS0
+        ROL     NS1
+        ROL     NS2
+        ROL     NS3
+        SEC
+        LDA     NS2
+        SBC     NP1
+        TAY
+        LDA     NS3
+        SBC     NP1+1
+        BCC     HSNO
+        STA     NS3
+        STY     NS2
+HSNO    DEC     NP0
+        BNE     HSDIV
+        LDA     NS2
+        STA     ESTKL,X
+        LDA     NS3
+        STA     ESTKH,X
+        RTS
+end
+//
+// rexec(pat, line, from) -- one match attempt of the liba engine (awkre.s), which is
+// installed at ENGB: pat = NUL-terminated BRE, line = start of the line, from = where to search.
+// 1 = matched (RE_MSTART $3A, RE_MEND $3C hold the span), 0 = no match.
+//
+asm rexec(pat, line, from)#1
+        LDA     ESTKL+2,X
+        STA     $36
+        LDA     ESTKH+2,X
+        STA     $37
+        LDA     ESTKL+1,X
+        STA     $34
+        LDA     ESTKH+1,X
+        STA     $35
+        LDA     ESTKL,X
+        STA     $38
+        LDA     ESTKH,X
+        STA     $39
+        INX
+        INX
+        STX     NS0
+        JSR     ENGB
+        LDX     NS0
+        LDA     #0
+        TAY
+        BCS     +
+        LDA     #1
++       STA     ESTKL,X
+        STY     ESTKH,X
+        RTS
+end

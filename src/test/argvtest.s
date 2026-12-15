@@ -21,7 +21,11 @@
 *---------------------------------------------------------------
 
 PTRP        equ   $E6
-NBLOCKS     equ   60       ;56->60 SYS_VCSTAT (the new call
+NBLOCKS     equ   62       ;61->62 2026-11-05 (FIFO-1 fix,
+                           ;+21 B, 528 over $8000 in all);
+                           ;60->61 2026-11-05 (FIFO-1 step 1:
+                           ;+605 B kernel, 507 B over $8000);
+                           ;56->60 SYS_VCSTAT (the new call
                            ;plus its PCB scan grew every kernel
                            ;harness image past $7800);
                            ;54->55 sl 5+flow; 53->54 (tty9.s
@@ -199,6 +203,7 @@ K_BLTN_LEN_HI
             put   ../kernel/entry.s
             put   ../kernel/entry2.s
             put   ../kernel/ffpage.s
+            put   ../kernel/ffstamp.s
             put   ../kernel/sched.s
             put   ../kernel/sched2.s
             put   ../kernel/bankcopy.s
@@ -210,6 +215,7 @@ K_BLTN_LEN_HI
             put   ../kernel/procfile3.s
             put   ../kernel/procfile5.s
             put   ../kernel/procdevs.s
+            put   ../kernel/kbstores.s
             put   ../kernel/vroot.s
             put   ../kernel/ultraterm.s
             put   ../kernel/ultraterm2.s

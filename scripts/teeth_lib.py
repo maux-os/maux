@@ -397,6 +397,22 @@ def _assertion(out, rc, tag, cmd):
     return Parsed({}, None, [], None)
 
 
+def _awk(out, rc, tag, cmd):
+    # scripts/check_awk.py: one row per case, id `group/name` (names hold
+    # spaces and parentheses, never `: `):
+    #   stdout `[check-awk] ok   group/name` (the heap ratchet's row adds
+    #          `: N B (floor M)`), stderr `[check-awk] FAIL group/name: why`;
+    #   the verdict is `[check-awk] PASS: ...` / `[check-awk] FAIL: N of M
+    #   cases differ ...`, and the indented `  group/name: why` summary that
+    #   follows a FAIL is neither a row nor an error. A rig problem prints
+    #   `[check-awk] ERROR ...` and exits 2 with no verdict line.
+    rows, noise = _scan(
+        out,
+        [re.compile(r'^\[check-awk\] ok   (\S+/.+?)(?:: \d+ B \(floor \d+\))?$')],
+        [re.compile(r'^\[check-awk\] FAIL (\S+/.+?): ')])
+    return Parsed(rows, _tagged_terminal(out, 'check-awk'), noise, None)
+
+
 def _aggregate(out, rc, tag, cmd):
     return Parsed({}, _tagged_terminal(out, tag), [], None)
 
@@ -415,6 +431,7 @@ REPORTERS = {
     'demo': Reporter(_demo, False),         # demo_record.py PASS|FAIL line
     'assertion': Reporter(_assertion, False, True),  # AssertionError = FAIL
     'aggregate': Reporter(_aggregate, False),   # no rows
+    'awk': Reporter(_awk, True),            # [check-awk] ok|FAIL group/name
 }
 
 
@@ -1779,6 +1796,52 @@ FIXTURES = [
     ('assertion', 'check-play', 'make check-play', 2,
      "Traceback (most recent call last):\n  File \"a.py\", line 3\n"
      "RuntimeError: something else\n", None, {}),
+    ('awk', None, 'python3 scripts/check_awk.py str flow', 1,
+     "[check-awk] 48 cases vs /usr/bin/awk, 3 boot groups\n"
+     "[check-awk] group 1/3\n"
+     "[check-awk] ok   str/length\n"
+     "[check-awk] ok   flow/exit code\n"
+     "\n"
+     "[check-awk] FAIL: 2 of 48 cases differ from /usr/bin/awk:\n"
+     "  str/printf negative zero: stdout expected='0.000000\\n' got='-0.000000\\n'\n"
+     "  flow/exit code: stdout expected='x\\nend\\n' got='x\\n'\n"
+     "[check-awk] FAIL str/printf negative zero: stdout expected='0.000000\\n' got='-0.000000\\n'\n"
+     "[check-awk] FAIL flow/exit code: stdout expected='x\\nend\\n' got='x\\n'\n"
+     "libc++abi: terminating due to uncaught exception of type std::__1::"
+     "system_error: mutex lock failed: Invalid argument\n",
+     'FAIL', {'str/length': 'PASS', 'flow/exit code': 'FAIL',
+              'str/printf negative zero': 'FAIL'}),
+    ('awk', None, 'python3 scripts/check_awk.py ratchet', 0,
+     "[check-awk] 7 cases vs /usr/bin/awk, 1 boot groups\n"
+     "[check-awk] ok   ratchet/heap after numinit: 12894 B (floor 12621)\n"
+     "[check-awk] group 1/1\n"
+     "[check-awk] ok   ratchet/integer keys 158\n"
+     "[check-awk] ok   ratchet/distinct variables 60 are refused by name\n"
+     "\n"
+     "[check-awk] PASS: 8/8 checks (cases byte-exact against /usr/bin/awk, "
+     "and the heap floor)\n",
+     'PASS', {'ratchet/heap after numinit': 'PASS',
+              'ratchet/integer keys 158': 'PASS',
+              'ratchet/distinct variables 60 are refused by name': 'PASS'}),
+    ('awk', None, 'python3 scripts/check_awk.py ratchet', 1,
+     "[check-awk] 7 cases vs /usr/bin/awk, 1 boot groups\n"
+     "[check-awk] FAIL ratchet/heap after numinit: 12200 B < 12621 B\n"
+     "[check-awk] group 1/1\n"
+     "[check-awk] ok   argv/ARGC zero reads nothing\n"
+     "\n"
+     "[check-awk] FAIL: 1 of 7 cases differ from /usr/bin/awk:\n"
+     "  ratchet/heap after numinit: heap after numinit 12200 B < the "
+     "reviewed build's 12621 B\n",
+     'FAIL', {'ratchet/heap after numinit': 'FAIL',
+              'argv/ARGC zero reads nothing': 'PASS'}),
+    ('awk', None, 'python3 scripts/check_awk.py depth', 2,
+     "[check-awk] 31 cases vs /usr/bin/awk, 2 boot groups\n"
+     "[check-awk] group 1/2\n"
+     "[check-awk] ok   depth/paren 10\n"
+     "[check-awk] ERROR depth/paren 100: harness: the worker died\n"
+     "[check-awk] ERROR: 1 row(s) could not be judged (rig failure, not a "
+     "verdict):\n  depth/paren 100: harness: the worker died\n",
+     None, {'depth/paren 10': 'PASS', 'depth/paren 100': None}),
     ('assertion', 'check-more', 'make check-more', 2,
      "Traceback (most recent call last):\n  File \"a.py\", line 3\n"
      "KeyError: 'x'\n", None, {}),

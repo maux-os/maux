@@ -10,7 +10,7 @@
 grep \- search files for a pattern
 .SH SYNOPSIS
 .B grep
-.RB [ \-cFilnqsvx ]
+.RB [ \-cEFilnqsvx ]
 .RB [ \-e
 .IR expression ]
 .RB [ \-f
@@ -58,6 +58,15 @@ An empty file supplies the null expression, which matches every line.
 .TP
 .B \-F
 Treat each pattern as a fixed string rather than a regular expression.
+.TP
+.B \-E
+Use extended expressions (ERE). Grep hands the whole command line
+to egrep(1) (/bin/egrep) and exits with its status; nothing else about
+the invocation changes (arguments, environment, standard input and
+output). The ERE rules, limits and messages are egrep's own, so with
+\-E an empty \-f file supplies no pattern, and a line of more than 255
+bytes is an error rather than being truncated. \-E with \-F is refused.
+If /bin/egrep is missing the status is 127, if it cannot be run 126.
 .PP
 With more than one input file, line and count output is prefixed by
 the file name. Line numbering restarts for each file.
@@ -71,8 +80,16 @@ The matcher is the same basic regular-expression engine used by ed(1).
 .SH FILES
 /usr/man/GREP  this page
 .SH "SEE ALSO"
-ed(1), sed(1), sh(1), licenses(1)
+egrep(1), ed(1), sed(1), sh(1), licenses(1)
 .SH DIAGNOSTICS
 Exit status is 0 if a line was selected, 1 if none was selected, 2 for usage or input-open errors. With -q a selected line returns 0 even after an earlier open error.
 .SH BUGS
-Only one pattern is supported: repeated -e, -f, -E and -F are refused. Lines are truncated to 255 bytes before matching. A final unterminated line is printed with a newline.
+At most 8 patterns (-e and -f together) are accepted; a ninth is refused with exit status 2. Lines are truncated to 255 bytes before matching. A final unterminated line is printed with a newline.
+.PP
+Under \-E grep runs egrep as a child. A TERM sent to grep is forwarded
+to the child; if it arrives when it cannot be (the child has already
+gone), grep restores the default action and exits with the status a
+TERM-killed process has (143). That is an equivalence, not re-delivery:
+maux has no getpid, so a process cannot signal itself, and the parent's
+wait status is the same. kill -9 on grep orphans the child, which runs on
+until it ends.

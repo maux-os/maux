@@ -54,7 +54,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-SOURCE_EXT = ('.s', '.equ', '.pla')
+#: .acme: awk's language-card glue (src/awk/awknumlc.acme, 3,673 lines of
+#: 65C02 that write-enable the card with `lda $C083/$C08B` pairs) is the
+#: bulk of a user process's card code and sat OUTSIDE this list, so the
+#: gate passed on it because it could not see it (AWK-LAND review F10).
+SOURCE_EXT = ('.s', '.equ', '.pla', '.acme')
 
 #: The only two legal spellings, by literal address and by mm.hw.equ name.
 LEGAL_ADDR = ('C083', 'C08B')
@@ -81,6 +85,12 @@ ALLOW = {
         "to copy the real //e monitor ROM into the tenant's LC RAM, and "
         "it already masks interrupts across that window for exactly the "
         "reason this gate exists (an IRQ there fetches $FFFE from ROM).",
+    'src/test/proshimlc.s':
+        "LC-group probe tenant (SH-DEFECTS item 10). It selects "
+        "read-ROM in each group ($C081, $C089) on purpose, to prove "
+        "proshim's exit tail hands a ROM-reading tenant its ROM back. "
+        "It runs under proshim with interrupts masked, like any "
+        "proshim tenant.",
     'src/bin/proshimpg.s':
         "The LC page-mapping prober: enumerating the groups IS its job.",
 }
@@ -361,6 +371,25 @@ def self_test():
             assert len(found) == 1, (bad, found)
             assert found[0][2].startswith(needle), (bad, found)
             assert not offenders([p], allow={p: 'exempt'}, root=d)
+        # acme source (awk's card glue): `;` comments, same switches
+        okx = 'ok.acme'
+        open(os.path.join(d, okx), 'w').write(
+            ';* a comment naming $C088 and LCBANK2_STORE is fine\n'
+            '        lda     $C083        ; $C081 in a comment\n'
+            '        lda     $C083\n'
+            '        lda     $C08B\n')
+        assert not offenders([okx], allow={}, root=d), offenders(
+            [okx], allow={}, root=d)
+        for bad, needle in (('        lda     $C081\n', '$C081'),
+                            ('        sta     $C08a\n', '$C08A'),
+                            ('        lda     LCBANK2_STORE\n',
+                             'LCBANK2_STORE')):
+            px = 'bad.acme'
+            open(os.path.join(d, px), 'w').write(bad)
+            found = offenders([px], allow={}, root=d)
+            assert len(found) == 1 and found[0][2].startswith(needle), (
+                bad, found)
+        assert '.acme' in SOURCE_EXT
         assert dead_allow_entries([ok], allow={ok: 'x'}, root=d)
         assert dead_allow_entries([], allow={'gone.s': 'x'}, root=d)
         assert not dead_allow_entries(['bad.s'], allow={'bad.s': 'ok'},
@@ -435,7 +464,8 @@ def self_test():
           'segment each fail')
     print('PASS lc gate mutations: five planted spellings rejected '
           '(name and literal, both cases), comments ignored, exemption '
-          'honoured, stale/gone exemption rejected')
+          'honoured, stale/gone exemption rejected; the same three '
+          'plants in an .acme file are red')
 
 
 def main():

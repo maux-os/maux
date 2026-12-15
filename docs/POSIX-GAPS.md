@@ -35,9 +35,9 @@ unset wait`, plus
 
 | bucket | count | names |
 |---|---:|---|
-| **Have** (binary or builtin) | 81 | basename bg cal cat cd chmod cksum cmp comm cp csplit cut date dd df diff dirname du echo ed env ex expand expr false fg file find fold grep head jobs join kill ls make man mkdir more mv nl nm nohup od paste patch pathchk pr printf ps pwd read realpath rm rmdir sed sh sleep sort split strings stty tail tee test time timeout touch tr true tsort tty uname unexpand uniq uudecode uuencode vi wait wc xargs |
+| **Have** (binary or builtin) | 82 | awk basename bg cal cat cd chmod cksum cmp comm cp csplit cut date dd df diff dirname du echo ed env ex expand expr false fg file find fold grep head jobs join kill ls make man mkdir more mv nl nm nohup od paste patch pathchk pr printf ps pwd read realpath rm rmdir sed sh sleep sort split strings stty tail tee test time timeout touch tr true tsort tty uname unexpand uniq uudecode uuencode vi wait wc xargs (`awk` is a SUBSET of POSIX awk, not the whole utility: sec 2's `awk` row names what it refuses and which refusals are NOT-YET and which PERMANENT; the count is names present, not conformance) |
 | **Missing, small, applicable** | 0 | -- (`command` and `type` SHIPPED 2026-09-16, docs/SH-FEATURES.md sec 29) |
-| **Missing, large, applicable** | 4 | awk bc m4 pax (`patch` SHIPPED 2026-09-17 -- in assembly, not PLASMA; see sec 2's own `diff`/`patch` rows. `ar` and `strip` moved to sec 5 the same day, for reasons of their own) |
+| **Missing, large, applicable** | 3 | bc m4 pax (`awk` SHIPPED 2026-11, in PLASMA, `man awk`; `patch` SHIPPED 2026-09-17 -- in assembly, not PLASMA; see sec 2's own `diff`/`patch` rows. `ar` and `strip` moved to sec 5 the same day, for reasons of their own) |
 | **Shell builtins missing** | 1 | fc -- DEFERRED: the command history lives in the console's readline in the KERNEL (VC_HIST_*, tty.s, 8 entries per console) and no syscall exposes it, so `fc` is a kernel task; sh answers `fc` with a loud refusal, status 2. `alias`, `unalias` and `hash` SHIPPED 2026-10-07 (docs/SH-FEATURES.md sec 30). The four SPECIAL builtins under `sh` -- eval exec readonly times -- SHIPPED 2026-09-16 with command and type (sec 29); getopts and unset SHIPPED 2026-09-15 |
 | **Not applicable on this machine** | 63 | see sec 5 (`ar`/`strip` moved here 2026-09-17: `ld` links from library directories, not archives, and flat binaries carry no symbol table) |
 
@@ -52,7 +52,8 @@ shell features 150-600 B; a flag on a filter 50-300 B).
 
 | tool | have | POSIX wants | the gap that bites | cost |
 |---|---|---|---|---|
-| `grep` | `-cilnqsvx -e` | `-EFcefilnqsvx` | **`-F`**, **`-f FILE`**. `-E` is out by ruling (BRE only) and is a recorded POSIX divergence | ~400 B |
+| `grep` | `-cEFilnqsvx -e -f` | `-EFcefilnqsvx` | **SHIPPED**: `-F`, `-f FILE`, repeated `-e`, and `-E` (EGREP B1: `grep -E` hands its command line to `/bin/egrep`, a native ERE matcher; `grep` itself stays BRE). `-P` is not a POSIX option | ~400 B |
+| `awk` | a SUBSET (`man awk`): V7 awk plus `for (k in a)`, `in`, `delete a[k]`, `do/while`, ERE in the awk language, printf, `-F -v -f`; numbers by Apple's SANE; byte-compared with Kernighan's awk by `check-awk` | the whole POSIX.1-2024 awk | **REFUSED, each with a named diagnostic and status 2 (docs/man/awk.1 REFUSED; the held-red rows are `make check-posixawk`).** **NOT-YET** (POSIX requires it; a slice-1 fence, a size decision against the ~12 KB arena, trigger: a lesson or user needs one -- KNOWN-LIMITATIONS.md): user functions (recursion needs a frame story, AWK-NOTES sec 6.2; nesting is also bounded by the 256-byte hardware stack); `getline` in every form, output pipes (`print | cmd`, `printf | cmd`), `system` and `close` (the fence only; no machine obstacle is recorded and none is priced); `srand`/`rand` (refused because the sequence cannot be byte-compared with the oracle, AWK-NOTES sec 6.2 -- POSIX leaves the sequence unspecified, so a range-only row is possible); `exp` `log` `sin` `cos` `atan2` (the elementary functions are ELEMS, 5,288 B, which does not fit beside FP6502 in `$E000-$FEFF`, 1,792 B left, AWK-NOTES sec 11: a 5.3 KB decision; `sqrt` and `int` ship); a non-integral exponent (`pow`; the number library has none); `ENVIRON`; `nextfile` (required by POSIX.1-2024, which added it with `delete array`, per the XCU awk page read 2026-11-07; not in the V7 set the first slice follows); an empty `RS` (paragraph mode, which POSIX requires); the regex shapes in `man awk` (a quantified group of several multi-character alternatives, more than 8 alternatives or 6 repetition operators, a counted repeat `{n}`/`{n,m}` (n above 0) of a group that may match the empty string, `^`/`$` away from the ends of an alternative: the front end distributes alternation into liba's engine, which has no alternation operator -- of the 296 Fowler ERE rows, 228 match the oracle, 67 are refused by name (scripts/awk_fowler_refused.txt) and none differs). **PERMANENT while awk is PLASMA in a 64K process:** strings and records are 255 bytes at most (PLASMA strings are length-prefixed; POSIX wants records up to `{LINE_MAX}`), 40 fields, 49 variables, one ~12 KB arena. **Not a POSIX gap:** a multi-character `RS` (POSIX: "the results are unspecified"); `printf %a` (the XCU page lists no conversion set, so it is refused and named but not gated). `ERE inside awk only` is the BRE ruling working as designed (the gap is `grep -E`, above). | not priced; ELEMS alone is 5,288 B |
 | `test` | `-f -d -e -z -n = != -eq..-ge -s -r -w -x -b -c -g -h -L -p -S -u ! -a -o ( )` | (all shipped) | **SHIPPED 2026-09-14**: `!` was already in; this task added `-a`/`-o` (with `-a` binding tighter, historical/BSD precedence -- the live XCU page says Issue 8 removed these as obsolescent, shipped anyway since every real `test` still carries them and this project's own shell already passes a bare `(`/`)` through as an ordinary word) and `( expr )` grouping via a real precedence-climbing grammar (OR_EXPR/AND_EXPR/NOT_EXPR/PRIMARY, replacing the old fixed-arity EVAL_N2/EVAL_N3 dispatch); `-s` (blocks_used > 0 -- GET_FILE_INFO has no byte-exact EOF), `-r`/`-w` (ProDOS access byte's read/write-enable bits), `-x` (file_type SYS or BIN -- ProDOS has no execute bit); and the always-false `-b -c -g -h -L -p -S -u` (no such ProDOS object ever exists, so constant-false is the conformant answer, not a shortcut). Found and fixed a REAL pre-existing bug along the way: `test`/`[` is a shell builtin that dispatches BEFORE `RUN_PIPELINE` applies redirection (the same trap `shbltn.s`'s `CHCK_BLTN_ECH` documents for `echo`), so `TEST ... > FILE` silently created nothing; `TST_REDIR` (src/bin/shparse.s) now opens-then-closes the plain fd-1 target. sh.bin 20678 -> 21109 (+431 B); SH_BUDGET 20736 -> 21160. **SHIPPED 2026-09-17**: negative integer operands -- `STR2NUM` takes an optional leading `-` and two's-complements the magnitude, and `CMP16` became a real SIGNED 16-bit compare (SBC + the N-xor-V overflow-correction rule, not the old unsigned hi-byte-then-lo-byte CMP chain), so `-lt`/`-gt`/`-le`/`-ge` order negatives correctly, not just `-eq`/`-ne`. sh.bin 26,233 -> 26,325 B (+92). | ~300 B (priced), 431 B (actual, `-a`/`-o`/`( )`) + 92 B (actual, negative integers) |
 | `sort` | `-bcfmnrtu -kN[,M] -oF` | `-cmoudfinrbtk` | **SHIPPED 2026-09-14**: `-t C` (field separator for `-k`; without it, blank-run fields as before), `-b` (ignore leading blanks in a key), `-f` (fold case for comparison only), `-o FILE` (may name an input -- every byte is read before FILE is opened/truncated), `-c` (check order; first out-of-order line to fd 2, exit 1; sorted input: silent, exit 0), `-m` (accepted; an ordinary sort of the concatenation is POSIX-conformant for already-sorted input). `-k`'s per-key `b`/`f`/`n`/`r` types and multiple `-k` (cap 8) SHIPPED 2026-10-08 (docs/POSIX-SORTK.md, POSIX-SORTK-NOTES.md); `d`, `i` and `-k N.C` character offsets remain usage errors (held-red rows). sort.bin 3,391 -> 4,090 B (+699 B) | 699 B (actual) |
 | `find` | `-name -type -print -exec` | + `-newer -mtime -size -prune -path -ok -depth`, operators `! -a -o ( )` | **SHIPPED 2026-09-14**: a real expression grammar (`expr := term { -o term }`, `term := factor { [-a] factor }`, `factor := ! factor \| ( expr ) \| primary`, one JSR level per rule, short-circuit via an explicit software stack so the un-taken side of `-a`/`-o` truly never runs -- src/bin/findexpr.s/findeval.s/findtst.s) replaces the old flag list; default `-print` now applies to the WHOLE expression exactly when POSIX's own `( given expression ) -print` rewrite would (not merely "always print"), and per the XCU text that check is `-exec`/`-print` only, NOT `-prune`. New primaries: `-prune` (real, stops descent, checked against a live fixture proving a pruned subtree's contents are never visited), `-newer` (fresh GET_FILE_INFO compare -- no longer a USAGE_ERR), `-path` (globs the WHOLE walked path, not the basename), `-size N`/`-size Nc` (fresh OPEN+GET_EOF+CLOSE -- the one primitive that answers root and descendant paths alike; blocks default, `c` for bytes), `-links` (every maux file has exactly one link -- no hard-link support exists to measure, so this is an honest constant, not a stub), `-xdev`/`-nouser`/`-nogroup` (constant-true: ProDOS has one device per walk and no user database at all, so these are conformant no-ops, not stubs). `-mtime` computes a CALENDAR-DAY difference (not POSIX's exact 86400-second window -- no epoch-seconds clock exists, only a ProDOS date+time-of-day pair) and is FALSE whenever the clock is absent at boot, same NOCLOCK rule `date`/`ls -l` already use. **UPDATE 2026-10-08: `-ok` and `-depth` SHIPPED** (see the section 6b addendum below); still gaps, and permanently so: `-perm` (docs/ANACHRONISMS.md sec W2 already rules out a Unix rwx mapping onto ProDOS's access byte), `-user`/`-group` (no user database to resolve a name against), find.bin 4,641 -> ~7,090 B | ~2.4 KB (actual) |
@@ -237,6 +238,24 @@ narrowing cannot reach 62 and keep the controls. Option O1: split it, front
 ~50 B into segment 2 (66 B spare) and the span handlers ~45 B into segment 1
 (60 B spare), low +12; an estimate that spends nearly all cold room.
 
+## 3c. FIFO divergences (docs/FIFO-1.md sec 9)
+
+`mkfifo` shipped 2026-11-05 (src/bin/mkfifo.s, liba MKFIFO; gates `check-fifo`, `check-fifo-u`). Each row is a divergence from POSIX that is unavoidable or ruled, with the trigger that closes it.
+
+| # | gap | why | trigger |
+|---|---|---|---|
+| F1 | `open()` of a FIFO never blocks; the first read or write waits | operator ruling 2026-11-03: sh opens redirections in the PARENT, and child-side redirection does not fit in sh | the SH-CAPACITY split, then child-side redirection |
+| F2 | a write with no reader returns ERR_PIPE, no SIGPIPE | pre-existing for every maux pipe | a SIGPIPE stream |
+| F3 | PIPE_BUF is 255, not 512 | the ring is 256 B in the aux annex | a larger ring |
+| F4 | `rm`/`mv` of an open FIFO is refused `$50` | the ProDOS rule for open files | unlink-while-open for files and FIFOs together |
+| F5 | `more FIFO` pages nothing | more sizes an operand by seeking (a spill-path route was tried and reverted, FIFO-1-NOTES.md); pinned by check-fifo-u U6 | the stdin spill path generalised |
+| F6 | a no-intent reader that has not yet read misses an empty writer that came and went | lazy binding; OPEN_RO readers are unaffected | child-side redirection (F1) |
+| F7 | the shell's own builtin I/O on a FIFO with no peer cannot be interrupted by ^C | sh has no ^C path for itself while blocked in its own syscall; pinned by check-fifo-u U8 | a ^C-to-the-shell mechanism, or builtins honouring `&` |
+| F8 | executing a FIFO prints `sh: command not found`, status 1 | spawn answers `$4E` so sh skips its shebang READ | the next sh stream with room (sh has none now) |
+| F9 | sh's PATH_EXISTS probe opens a FIFO as a reader and closes it | sh probes by OPEN where Unix shells stat | sh probing by GET_FILE_INFO |
+| F10 | `test -p` is true for a `$F1/$F1F0` file that holds data; `ls` on an OPERAND shows it `FIF` | the stat has no EOF | none needed (a directory listing sees EOF) |
+| F11 | `mkfifo` has no `-m` | ProDOS has no mode model (W2) | none |
+
 ## 4. The missing tools, priced
 
 Calibration from what the same shape cost here: `tail` 2,285 B, `tr`
@@ -280,7 +299,8 @@ machine). Arguments are this machine's own 16-bit register: `%d`/
 encoding, or a non-numeric argument, is diagnosed (stderr, value 0,
 exit 1) without stopping the rest of the run -- checked live against
 this host's own `/usr/bin/printf`. No floating-point conversions
-(`%e %f %g %a`) -- this machine has none (KNOWN_GAPS2 rows).
+(`%e %f %g %a`) in `printf` -- it links no floating-point engine (KNOWN_GAPS2
+rows); awk(1) is the one program that loads one (Apple's SANE).
 
 `basename`/`dirname` SHIPPED 2026-09-14 (src/bin/basename.s 1,533 B,
 src/bin/dirname.s 1,463 B) -- the XCU string/suffix algorithm
@@ -616,7 +636,7 @@ delimiter scan are v1 simplifications, not gaps discovered live.
 
 | tool | note |
 |---|---|
-| **`awk`** | W2 forgoes it *in assembly*; `PLASMA-PORT.md` names it as the reason PLASMA was ported. This is the single largest jump in usefulness on the list: with `awk` the machine can process its own data. POSIX awk is a large spec; a V7-awk subset (patterns, fields, printf, associative arrays, no functions) is the realistic first fence. Order 20-30 KB of module |
+| ~~`awk`~~ | **SHIPPED 2026-11, in PLASMA** (`man awk`; limits and refusals in KNOWN-LIMITATIONS.md). Originally: W2 forgoes it *in assembly*; `PLASMA-PORT.md` names it as the reason PLASMA was ported. This is the single largest jump in usefulness on the list: with `awk` the machine can process its own data. POSIX awk is a large spec; a V7-awk subset (patterns, fields, printf, associative arrays, no functions) is the realistic first fence. Order 20-30 KB of module |
 | ~~`patch`~~ | **SHIPPED 2026-09-17, in ASSEMBLY** (5,235 B, src/bin/patch.s + six body modules) rather than in PLASMA as this row expected: the awkward part turned out to be smaller than the row assumed, because all three input forms collapse into one triple (the hunk's OLD lines, its NEW lines, the line it claims to start at) and matching, applying, rejecting and `-R` are each written once against that. Reads unified, context AND normal listings, detected rather than declared; `-b -R -p num -i patchfile -o outfile` and the file operand. Named gaps in docs/man/patch.1: no fuzz, no `-l`, no `-N`, and one file per invocation. |
 | `bc` | arbitrary precision is the point; `expr` covers integers. Useful for an 8-bit machine only as a curiosity |
 | `pax` | W2 forgoes `tar` (a2til does it host-side). Revisit only if files need to move over `tip`; `uuencode` + `pax -w` would be the on-machine transport |
@@ -630,7 +650,7 @@ delimiter scan are v1 simplifications, not gaps discovered live.
 | scheduling and IPC | `at batch crontab ipcrm ipcs nice renice fuser logger` | no clock interrupt scheduler for `at`; no SysV IPC; a 14-slot round-robin has no nice |
 | network, mail, print | `lp mailx uucp uustat uux` | none of it exists; `tip` is the serial line |
 | locale and i18n | `gencat iconv locale localedef gettext msgfmt ngettext xgettext` | C locale only, 7-bit ASCII with bit 7 set |
-| filesystem semantics ProDOS lacks | `ln link unlink readlink mkfifo` | no links, no FIFOs (W2); `unlink` is `rm` |
+| filesystem semantics ProDOS lacks | `ln link unlink readlink` | no links (W2); `unlink` is `rm`. (`mkfifo` SHIPPED 2026-11-05: sec 3c) |
 | C toolchain | `c17 cflow ctags cxref lex yacc` | no C compiler; `nas`/`as`/`ld` are the toolchain |
 | SCCS | `admin delta get prs rmdel sact sccs unget val what` | version control is host-side |
 | compression | `compress uncompress zcat` | LZW on a 1 MHz 6502 is possible (ShrinkIt did it) but nothing needs it |
@@ -677,13 +697,14 @@ file work without reaching for the host. In order of leverage:
    left inside `sh.bin`; the ratchet and the 8-slot variable table
    (now down two slots whenever `getopts` runs) are the constraints.
    Functions need a ruling to reverse W2.
-5. **`awk` in PLASMA.** The one item that changes what the machine is
-   for. Sized after `nas` L3 settles the PLASMA memory wall
-   (`8387615`).
+5. ~~`awk` in PLASMA.~~ **SHIPPED 2026-11, on the release disk** (`man awk`):
+   a V7-awk subset plus POSIX additions, ERE in the awk language, numbers by
+   Apple's SANE (`/usr/lib/SANE`), byte-compared against Kernighan's awk by
+   `check-awk`; refusals and limits are in KNOWN-LIMITATIONS.md.
 
 After 2-4 the machine has about 70 of the 94 POSIX utilities that can
 apply here, and a shell that runs an ordinary POSIX script. After 5
-it can process its own output. Everything in sec 5 stays off the list.
+it can process its own output (and does: awk shipped). Everything in sec 5 stays off the list.
 
 ## 6b. The close-out, 2026-09-21: 40 held-red cases became 23
 
@@ -747,8 +768,8 @@ host is gated rather than forgotten, and they will still be red at
 
 | case(s) | why it can never change here |
 |---|---|
-| `printf %e %f %g %a` (4) | no floating point on this machine, at all |
-| `grep -E` | operator ruling: BRE only, no ERE (docs/REGEX-BRE-INTERVALS.md) |
+| `printf %e %f %g %a` (4) | `printf` links no floating-point engine; only awk(1) loads one (Apple's SANE, `/usr/lib/SANE`), so this is a size and linking choice, held red so the divergence is gated |
+| ~~`grep -E`~~ | **RULING REVERSED (EGREP, 2026-11):** the BRE-only ruling is replaced by a hand-off to the native `egrep`; the BRE engine and `grep` itself are unchanged. Kept as a struck row so the history reads; it is no longer held red (docs/man/egrep.1) |
 | `mkdir -m` | ProDOS has no mode to set |
 | `find -perm/-user/-group` | no rwx mapping onto the access byte, no user database |
 | `strings -n` over 255 | the run buffer is one page, by design |
@@ -1214,7 +1235,8 @@ Named gaps (all expected-red, verified staying red): `cat -u` and
 `cat -`'s stdin operand (cat.s parses no options at all); `expr`'s `:`
 match operator and `()` grouping (expr.eval.s's grammar has neither
 level, by the task brief that built it); `grep -E`, `-F`, `-f`, and a
-second `-e` (grep.s's own header: "not v1"); `mkdir -m` (OPTLIST is
+second `-e` (grep.s's own header: "not v1" -- all four have since shipped, the
+last, `-E`, as the hand-off to egrep); `mkdir -m` (OPTLIST is
 just `"p"`); `head -c` (head.s is a line counter, no byte-count mode).
 
 Three real maux BUGS the suite found, **fixed 2026-09-13** (source

@@ -31,6 +31,9 @@ Copy directory trees recursively, merging into an existing destination
 directory where necessary.
 .PP
 Without -r or -R, a directory source is refused.
+A FIFO source is read as a stream into an ordinary text file, never copied
+as a FIFO; with -r or -R the FIFO itself is recreated, not read.
+A file that carries the FIFO type but has data is copied as plain text.
 Errors are reported and remaining source operands are attempted.
 .SH FILES
 /usr/man/CP  this page

@@ -2160,6 +2160,11 @@ def main():
             stem = os.path.basename(man)[:-2]
             man_rel = os.path.relpath(man, ROOT)
             seg_orgs = _kseg_kmod_orgs(man, cl.KERNEL_FLAT)
+            # KSPACE3: the first GENERATED SEGMENT after a manifest `org`
+            # (BSEG: playbseg.s is a body put, not a /kernel/ module)
+            # gets its `-s` the same way; kernel modules keep theirs.
+            for _n, _o in kmeta.get('seg_orgs', {}).items():
+                seg_orgs.setdefault(_n, _o)
             segpieces = {}
             bad = None
             for name, text in segs:
@@ -2267,6 +2272,20 @@ def main():
                 lflag += f'-L{LIBKDIR} '
             link = (f'ld {tflag}{lflag}-a {kmeta["base"]:X} '
                     f'-o {kmeta["out"]} ' + ' '.join(parts))
+            if len(link.split()) > 31:
+                # the play kernel's line reached sh's 31 argv words when
+                # KBANK added the KBSTORE module (docs/KBANK-NOTES.md):
+                # ride an argument file, as the utils do
+                # (ARGFILE_ABOVE), `ld @FILE` = two words however long
+                words = link.split()[1:]
+                body = ' '.join(words)
+                assert len(body) <= ARGF_BYTES, \
+                    f'{stem}: argument file {len(body)} B exceeds ld ' \
+                    f'ARGFLIM-1 ({ARGF_BYTES})'
+                assert len(words) < ARGF_WORDS, \
+                    f'{stem}: {len(words)} words exceeds ld ARGFMAXW'
+                W(f'{LNKDIR}/K{stem}', body)
+                link = f'ld @{LNKDIR}/K{stem}'
             assert len(link) <= 254, \
                 f'{stem}: kernel link line {len(link)} exceeds sh LINEMAX'
             assert len(link.split()) <= 31, \

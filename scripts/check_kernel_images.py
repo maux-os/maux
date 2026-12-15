@@ -1349,6 +1349,55 @@ def check_headroom_ratchet():
         print(f'[check-kernel-images] headroom ratchet {HEADROOM_RATCHET} '
               f'B over {len(rows)} images: tightest is {tight[0]} at '
               f'{tight[1]} B below its ceiling')
+        stubs = [r for r in rows if r[0] != PT_HOLD_IMAGE]
+        if stubs:
+            st = min(stubs, key=lambda r: r[1])
+            print(f'[check-kernel-images] tightest stub: {st[0]} '
+                  f'{st[1]} B below its ceiling, {st[1] - HEADROOM_RATCHET}'
+                  f' B above the {HEADROOM_RATCHET} B ratchet (the '
+                  f'universal budget)')
+    return failures
+
+
+# KSPACE3 (docs/KSPACE3.md sec 4.6): flat bytes of MAUXPLAY attributed
+# to src/test/* (the kledger "harness" family). The boot-once harness
+# lives in BSEG now (src/test/playbseg.s, loaded into the idle io_buffer
+# pool and discarded at SCH_START); what stays flat is the equates, the
+# ENTRY head and the BSEG loader. MEASURED 111 B after step B (spec
+# estimate 108-112), rounded up to a multiple of 8. This is what keeps
+# boot-only harness code from creeping back into the flat image: a
+# stream that must grow it raises it here, in the open.
+HARNESS_FLAT_MAX = 112
+
+
+def harness_flat_failures(flat_bytes, cap):
+    """Pure, so the self-test can plant rows."""
+    if flat_bytes > cap:
+        return [f'MAUXPLAY flat harness code is {flat_bytes} B, over '
+                f'HARNESS_FLAT_MAX {cap} by {flat_bytes - cap} B (boot-'
+                f'only code belongs in src/test/playbseg.s)']
+    return []
+
+
+def check_harness_flat():
+    """The kledger harness family's flat bytes stay <= HARNESS_FLAT_MAX."""
+    failures = []
+    if harness_flat_failures(HARNESS_FLAT_MAX + 1, HARNESS_FLAT_MAX) == []:
+        failures.append('harness ratchet self-test: 1 B over the cap was '
+                        'NOT refused')
+    if harness_flat_failures(HARNESS_FLAT_MAX, HARNESS_FLAT_MAX):
+        failures.append('harness ratchet self-test: exactly at the cap '
+                        'was refused')
+    listing = os.path.join(ROOT, 'build', 'MAUXPLAY.SYSTEM_Output.txt')
+    if not os.path.exists(listing):
+        return failures
+    import kledger
+    led = kledger.build_ledger(listing)
+    flat = led.by_family('flat')['harness']
+    failures += harness_flat_failures(flat, HARNESS_FLAT_MAX)
+    print(f'[check-kernel-images] harness flat bytes: {flat} B '
+          f'(HARNESS_FLAT_MAX {HARNESS_FLAT_MAX}, {HARNESS_FLAT_MAX - flat}'
+          f' B of slack)')
     return failures
 
 
@@ -1360,6 +1409,7 @@ def run_all():
     failures += check_kernel_image_ceiling()
     failures += check_pt_hold_headroom()
     failures += check_headroom_ratchet()
+    failures += check_harness_flat()
 
     graph, _put_targets = cm.build_graph()
     images, _process_bearing = derive_kernel_images(graph)

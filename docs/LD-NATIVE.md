@@ -361,3 +361,10 @@ come out of the build window MAUXEXPR needs. `BUILDBASE` is $5A00
   rather than truncating.
 * **Deliberately out of scope:** no symbol map, no archive format,
   no `--start-group`, no `-r`. See section 2.
+
+## Update 2026-11-08 (KSPACE3): three `-s` runs
+
+`ld` now keeps THREE segment-run cursors (SEGADR/SEGADR2/SEGADR3;
+SEGFLG 1-3). The play kernel links the cold segment at `$D400`, the low
+segment at `$1300` and the boot-once segment at `$A400` (docs/KSPACE3.md).
+A FOURTH nonzero `-s` is still a usage error.

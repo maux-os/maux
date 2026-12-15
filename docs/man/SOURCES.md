@@ -1,6 +1,6 @@
 # Manual source register
 
-Updated 2026-09-19. Follow [the manual policy](../MAN.md), not an imitation
+Updated 2026-11-05. Follow [the manual policy](../MAN.md), not an imitation
 of historical style. These pages retain historical descriptions and useful
 examples, adapted to current maux syntax, limits and diagnostics.
 
@@ -19,7 +19,8 @@ not modified maux text. Archive navigation may change independently of text.
 | Research UNIX V7 (1979) | expr, false (from true.1), sh, tail, touch, true |
 | 4.3BSD-Reno (1990), file-local permissive notice | ex, reset (from tset.1), tip |
 | 4.4BSD (1993), file-local permissive notice | vi |
-| Original house pages, rationale in each header | as, bpatch, chvt, ld, nas, plasma, proshim, vidmode |
+| FreeBSD 2.2.6 (4.4BSD, 1994), file-local notice | mkfifo |
+| Original house pages, rationale in each header | as, awk, bpatch, chvt, egrep, ld, nas, plasma, proshim, vidmode |
 
 The search was bounded: First Edition, then V6/V7 for Research commands;
 2BSD, 4.3BSD and subsequent file-local grants for Berkeley commands.
@@ -28,6 +29,20 @@ expression description is the useful basis. V1/V6 sh describe the Thompson
 shell; V7 is the first applicable Bourne manual. For other V6/V7 selections,
 no suitable earlier page was located in that search. This is not a claim
 to have exhausted every surviving intermediate edition.
+
+mkfifo: the command post-dates every Research edition searched (named
+pipes arrived with System III; mkfifo(1) with POSIX.2 and 4.4BSD), so V1,
+V6, V7, 2BSD and 4.3BSD hold no page for it. The earliest located witness
+is the 4.4BSD page (@(#)mkfifo.1 8.2, 1/5/94) as carried by FreeBSD 2.2.6
+(https://raw.githubusercontent.com/freebsd/freebsd-src/release/2.2.6/usr.bin/mkfifo/mkfifo.1,
+response SHA-256 c55436f666c1149659790876270332fb014d347c34b3bfaf11f09a6a4acd9d75;
+rendered view at man.freebsd.org, manpath FreeBSD 2.2.6-RELEASE). The
+original-bsd mirror's copy carries only a %sccs.include.redist.man%
+placeholder, not the grant, so the FreeBSD 2.2.6 file is the one with an
+explicit notice. It is the full four-clause Berkeley notice, advertising
+clause included, retained in BSD-LICENSE and licenses(1) like the others.
+The page is derived: its description, exit status and STANDARDS wording
+are kept, and the maux behaviour (type $F1 node, binding, no -m) is added.
 
 The 2BSD ex/vi/reset pages were located and read, but had no explicit
 permissive notice in the files. The 4.3BSD ex/vi pages referred to a separate

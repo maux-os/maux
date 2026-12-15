@@ -160,6 +160,48 @@ path is what made it bite.
   this); stress-fixture byte-identity is `check-nas`'s job on the same
   `nas.mod` plascut packages.
 
+### 5.1 `--tail-blob MODULE:SYMBOL=FILE` (2026-10-21, awk's language-card glue)
+
+A run-once payload that rides in the file and is gone from the heap once
+copied out. The cooker appends FILE after the restore table and the
+pristine copies, starts the cooked heap (the cook block's `cookheap` and
+the seed's `CKEND`) PAST it, and patches six bytes -- blob address, blob
+length, blob checksum (a Fletcher pair with end-around carry, i.e. mod
+255, `tail_sum`), little-endian words -- at MODULE's local export SYMBOL.
+The program verifies the checksum, copies the payload where it lives (awk:
+into the language card, `src/awk/awknum.pla` `numinit`) and then releases
+the heap down to the blob (`heapmark` must still be the blob's end, i.e.
+nothing was allocated since the start; `heaprelease`), so the dead copy is
+heap again. The file is longer than the heap you see before the init
+(plascut prints both figures).
+
+(N0c started the heap AT the blob so that no release was needed. That let
+an allocation made before the copy run over the blob; the N0d review's
+`memset(heapalloc(3066)+3059, 0, 7)` zero-filled 7 bytes the old mod-256
+checksum could not see, and the program died on a BRK. With the heap past
+the blob nothing the program does before the init can touch it, and the
+checksum is the second line, for a stray write.)
+
+Rules the cooker enforces: SYMBOL is a local export of MODULE; MODULE is
+cooked with `--immutable-native` and SYMBOL's six bytes lie in its
+immutable suffix (a warm respawn restores nothing there, so the patch
+survives; a cell in restored data would be zeroed); MODULE is linked into
+the image; the blob is a whole number of 256-byte pages, 1 to 255 of
+them; at most one `--tail-blob` is given; the blob fits the window. Each
+refusal is a CookError (exit 1, message on stderr) and is a row of
+`make check-plascut-host`. Rules the program keeps: call the init before
+the first allocation (a later one still works, but it cannot release: the
+blob's pages stay reserved), never read the low copy afterwards, and keep
+every flag that must survive a warm respawn (awk's warm stamp) in the
+immutable suffix. A warm respawn does not reload the file, so it finds
+the blob already reused -- the stamp says the destination is intact and
+nothing reads the blob. Without the option the output is byte-for-byte
+what it was. Gated by `make check-awknum` part P7 (structure; poisoning
+the dead copy after the copy: green; before it: red; allocations before
+the init: the run is right; stray writes into the blob, including the
+ones mod 256 missed: status 6; a stamp inside the copy: red; a stamp
+pre-set in the file: red).
+
 ## 6. Scope and non-goals
 
 - plascut does not change a module's emitted bytes -- it changes how the

@@ -1,0 +1,463 @@
+//
+// awk2.pla -- output streams, fatal errors, the allocator, strings, value cells.
+//
+// ---- output -------------------------------------------------------------
+// Streams: 0 stdout (fd 1), 1 stderr (fd 2), 2.. files opened by print > f.  Text
+// is kept low ASCII in the buffers and converted to maux text (bit 7 set, LF -> CR)
+// on the way out.
+//
+export def die(code)#0
+    byte ep[8]
+
+    ep[0] = code
+    syscall(2, @ep)
+end
+export def oflush(st)#0
+    word n
+
+    if st == pstream
+        pmark = -1              // flushed: no longer rollbackable
+    fin
+    n = os_cnt[st]
+    if n
+        os_cnt[st] = 0
+        outconv(os_buf[st], os_buf[st], n)             // in place: the buffer is ours
+        if fileio:write(os_ref[st], os_buf[st], n) <> n and st <> 1
+            os_ref[st] = 0
+            if perr == $E5      // ERR_PIPE: the reader has gone (awk ... | head). Leave as
+                die(2)          // a SIGPIPE death would, without a message
+            fin
+            fatal("write error")
+        fin
+    fin
+end
+export def eput(s)#0
+    // a message straight to stderr (fd 2), 64 bytes at a time, no allocation
+    word n, k
+    byte cb[64]
+
+    n = ^s
+    k = 0
+    while k < n
+        outconv(s + 1 + k, @cb, (n - k > 64) ?? 64 :: n - k)
+        fileio:write(2, @cb, (n - k > 64) ?? 64 :: n - k)
+        k = k + 64
+    loop
+end
+// the limits of 255 characters: one wording
+def lim255(msg)#0
+    xsuf = " (255 characters at most)"
+    fatal(msg)
+end
+def deep()#0
+    fatal("program too deeply nested")
+end
+def ierr()#0
+    fatal("internal error")
+end
+def manyf()#0
+    fatal("too many fields (40 at most)")
+end
+def noargs()#0
+    fatal("not enough args in printf")
+end
+def noarr()#0
+    fatal("can't assign to an array name")
+end
+export def fatal(msg)#0
+    word i
+
+    if pmark >= 0
+        os_cnt[pstream] = pmark         // a print that fails writes nothing of itself
+        pmark = -1
+    fin
+    if os_buf[0]
+        oflush(0)
+    fin
+    eput("awk: ")
+    eput(msg)
+    if xsuf
+        eput(xsuf)
+    fin
+    eput("\n")
+    for i = 2 to NOUT - 1
+        if os_ref[i]
+            oflush(i)
+            fileio:close(os_ref[i])
+        fin
+    next
+    die(2)
+end
+def oput(st, p, n)#0
+    word k
+
+    // A buffer is flushed at 255 bytes, not at its 256: outconv takes an 8-bit count, and a
+    // count of 256 converted NOTHING, so every full buffer left as low ASCII with LF ends (a
+    // staircase on the glass, two encodings in one file, and one byte more than a pipe holds).
+    while n
+        k = 255 - os_cnt[st]
+        if k > n
+            k = n
+        fin
+        memcpy(os_buf[st] + os_cnt[st], p, k)
+        os_cnt[st] = os_cnt[st] + k
+        p = p + k
+        n = n - k
+        if os_cnt[st] == 255
+            oflush(st)
+        fin
+    loop
+end
+def ostr(st, s)#0
+    oput(st, s + 1, ^s)
+end
+//
+// ---- allocator ----------------------------------------------------------
+// First fit over an address-ordered free list with coalescing; a bump pointer past
+// it.  Block = size word + payload; a free block keeps its link in the first
+// payload word.  Block sizes stay below $4000 (the coalescing guard).
+//
+export def mal(n)#1
+    word need, p, q, prev
+
+    need = (n + 3) & $FFFE
+    if need < 4
+        need = 4
+    fin
+    prev = 0
+    p = fhead
+    while p
+        if *p >= need
+            if *p - need >= 4
+                q = p + need
+                *q = *p - need
+                *(q + 2) = *(p + 2)
+                *p = need
+                if prev
+                    *(prev + 2) = q
+                else
+                    fhead = q
+                fin
+            else
+                if prev
+                    *(prev + 2) = *(p + 2)
+                else
+                    fhead = *(p + 2)
+                fin
+            fin
+            return p + 2
+        fin
+        prev = p
+        p = *(p + 2)
+    loop
+    p = ahi
+    if isult(alim - p, need)
+        fatal("out of memory")
+    fin
+    ahi = p + need
+    *p = need
+    return p + 2
+end
+export def fre(q)#0
+    word p, f, prev
+
+    if not q
+        return
+    fin
+    p = q - 2
+    prev = 0
+    f = fhead
+    while f and isult(f, p)
+        prev = f
+        f = *(f + 2)
+    loop
+    *(p + 2) = f
+    if f and p + *p == f and *p + *f < $4000
+        *p = *p + *f
+        *(p + 2) = *(f + 2)
+    fin
+    if prev
+        if prev + *prev == p and *prev + *p < $4000
+            *prev = *prev + *p
+            *(prev + 2) = *(p + 2)
+        else
+            *(prev + 2) = p
+        fin
+    else
+        fhead = p
+    fin
+end
+//
+// ---- strings: Pascal, and a NUL after the last character (the regex engine's
+// terminator).  At most 255 characters.
+//
+def snew(len)#1
+    word p
+
+    if len > 255
+        lim255("string too long")
+    fin
+    p = mal(len + 2)
+    ^p = len
+    ^(p + len + 1) = 0
+    return p
+end
+export def sdup(s)#1
+    word p
+
+    p = snew(^s)
+    memcpy(p + 1, s + 1, ^s)
+    return p
+end
+// a new string from n bytes at q
+export def smk(q, n)#1
+    word p
+
+    p = snew(n)
+    memcpy(p + 1, q, n)
+    return p
+end
+//
+// ---- cells ----------------------------------------------------------------
+// flags +0, string pointer +1, number +3 (10 bytes).
+//
+def tmp()#1
+    word c
+
+    if tfl
+        c = tfl
+        tfl = *c
+    else
+        c = mal(CELLSZ)
+    fin
+    ^c = F_TEMP
+    return c
+end
+// drop a cell's owned string, keep only the temp bit
+def cfree(c)#0
+    if ^c & F_OWN
+        fre(*(c + 1))
+    fin
+    ^c = ^c & F_TEMP
+end
+def relc(c)#0
+    if ^c & F_TEMP
+        if ^c & F_OWN
+            fre(*(c + 1))
+        fin
+        *c = tfl
+        tfl = c
+    fin
+end
+// c := the integer v
+def cint(c, v)#0
+    cfree(c)
+    ^c = ^c | F_NUM
+    numset(c + 3, v, (v < 0) ?? -1 :: 0)
+end
+// c takes ownership of the string s
+def cown(c, s)#0
+    cfree(c)
+    *(c + 1) = s
+    ^c = ^c | F_STR | F_OWN
+end
+// the number of cell c (the address of its 10 bytes), parsed from the string
+// when the cell is not a number
+def sblank(ch)#1
+    return ch == ' ' or ch == 9 or ch == 10 or ch == 13
+end
+// numeric-looking test and parse for the string s into the 10 bytes at d:
+// 1 if the whole string is a number (blanks allowed around it), else 0; d holds
+// the longest numeric prefix either way
+def s2n(d, s)#1
+    word i, n, k
+
+    n = ^s
+    i = 1
+    while i <= n and ^(s + i) <= ' ' and sblank(^(s + i))
+        i++
+    loop
+    k = numparse(d, s + i, n - i + 1)
+    if not k
+        return 0
+    fin
+    i = i + k
+    if i > n
+        return 1
+    fin
+    while i <= n and sblank(^(s + i))
+        i++
+    loop
+    return i > n
+end
+// resolve a MAYBE (input string that may be a number): after this the cell is
+// either NUM|STR or STR
+def resolve(c)#0
+    ^c = ^c & ~F_MAYBE
+    if s2n(c + 3, *(c + 1))
+        ^c = ^c | F_NUM
+    fin
+end
+def isnum(c)#1
+    if ^c & F_MAYBE
+        resolve(c)
+    fin
+    return ^c & F_NUM
+end
+def tonum(c)#1
+    if not (^c & F_NUM)
+        if ^c & F_MAYBE
+            ^c = ^c & ~F_MAYBE          // resolve(c), inline: this is the hot path of a numeric field
+            if s2n(c + 3, *(c + 1))
+                ^c = ^c | F_NUM
+            fin
+        elsif s2n(c + 3, *(c + 1)) and not (^c & F_CON)
+            ^c = ^c | F_NUM
+        fin
+    fin
+    return c + 3
+end
+// the oracle's setfval makes -0 into 0 ("who would have thought this possible?"): numbers
+// are formatted through this, so no output ever shows a negative zero
+export def nz(nc)#1
+    if numcmp(nc, @zerocell) == 0 and not numisint(nc)
+        return @zerocell
+    fin
+    return nc
+end
+// the number at nc as a Pascal string in nbuf: CONVFMT (which = 0) or OFMT (1)
+def nstr(nc, which)#1
+    word n
+
+    nc = nz(nc)
+    if (which ?? odef :: cdef)
+        n = numstr(nbuf + 1, nc)
+    else
+        n = fmtnum(nc, which)
+    fin
+    ^nbuf = n
+    ^(nbuf + n + 1) = 0
+    return nbuf
+end
+// A number's string is made once and kept on the cell as a cache (F_CCH), with the CONVFMT
+// generation after its NUL; print wants OFMT, so pstr never prints a cache.
+def cstr(c)#1
+    word s, n
+
+    if ^c & F_CCH
+        s = *(c + 1)
+        if *(s + ^s + 2) == cgen
+            return s
+        fin
+        fre(s)
+        ^c = ^c & ~(F_STR | F_OWN | F_CCH)
+    fin
+    if not (^c & F_STR)
+        n = ^nstr(c + 3, 0)
+        if n > 255
+            lim255("string too long")
+        fin
+        s = mal(n + 4)
+        memcpy(s, nbuf, n + 2)
+        *(s + n + 2) = cgen
+        *(c + 1) = s
+        ^c = ^c | F_STR | F_OWN | F_CCH
+    fin
+    return *(c + 1)
+end
+// truth of a cell: a number is true if non-zero, a string if non-empty
+def truth(c)#1
+    if isnum(c)
+        return numcmp(c + 3, @zerocell) <> 0
+    fin
+    return ^cstr(c) <> 0
+end
+// d := a copy of the value of s (assignment); a temp's string is taken over
+def cset(d, s)#0
+    byte f
+    word p
+
+    if d == s
+        return
+    fin
+    isnum(s)
+    if ^s & F_CCH
+        cstr(s)                 // the oracle copies a number's cached string as a string value
+    fin
+    f = ^s & ~F_CCH
+    cfree(d)
+    ^d = ^d | (f & (F_NUM | F_STR))
+    if f & F_NUM
+        memcpy(d + 3, s + 3, 10)
+    fin
+    if f & F_STR
+        if f & F_TEMP and f & F_OWN
+            *(d + 1) = *(s + 1)
+            ^s = f & ~F_OWN
+            ^d = ^d | F_OWN
+        else
+            *(d + 1) = sdup(*(s + 1))
+            ^d = ^d | F_OWN
+        fin
+    fin
+end
+// compare two cells: numerically if both are numbers, else as strings
+def ccmp(a, b)#1
+    if ^a & F_NUM and ^b & F_NUM        // two numbers, nothing to resolve
+        return numcmp(a + 3, b + 3)
+    fin
+    if isnum(a) and isnum(b)
+        return numcmp(a + 3, b + 3)
+    fin
+    return scmp(cstr(a), cstr(b))
+end
+//
+// ---- variables by name ---------------------------------------------------
+//
+export def refuse(name)#0
+    if pmark >= 0
+        os_cnt[pstream] = pmark
+        pmark = -1
+    fin
+    if os_buf[0]
+        oflush(0)
+    fin
+    eput("awk: ")
+    eput(name)
+    eput(" is not supported by this awk\n")
+    die(2)
+end
+// a fresh uninitialised variable cell: "" and 0
+def vnew()#1
+    word c
+
+    c = mal(CELLSZ)
+    ^c = F_NUM | F_STR
+    *(c + 1) = @emptystr
+    numset(c + 3, 0, 0)
+    return c
+end
+
+// name -> variable slot, creating it
+export def varslot(s)#1
+    word i
+
+    for i = 0 to nvars - 1
+        if scmp(*(vnm + i * 2), s) == 0
+            return i
+        fin
+    next
+    if nvars >= MAXV
+        fatal("too many variables")
+    fin
+    *(vnm + nvars * 2) = sdup(s)
+    *(vcl + nvars * 2) = vnew()
+    nvars++
+    return nvars - 1
+end
+export def isdig(c)#1
+    return c >= '0' and c <= '9'
+end
+export def isalp(c)#1
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_'
+end

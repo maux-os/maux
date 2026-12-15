@@ -51,6 +51,23 @@ module's data segment [image, bytecode). rt's cooked init memcpy's
 them back before running any init (rt.pla). src/test/plasma/cookt.pla
 is the fixture whose second warm launch proves the restore happened.
 
+A TAIL BLOB (--tail-blob MODULE:SYMBOL=FILE) is a run-once payload the
+program copies out at init and never reads again (awk's language-card
+code, docs/AWK-NOTES.md sec 11.10-11.12).  The cooker appends FILE after
+the restore table and the pristine copies, points the cooked HEAP past
+it, and patches the six bytes at MODULE's local export SYMBOL with
+(blob address, blob length, blob checksum), little-endian words.  The
+checksum is a Fletcher pair with end-around carry (mod 255, tail_sum
+below).  The program verifies it, copies the blob out and releases the
+heap down to the blob (heapmark/heaprelease).  The blob is a whole number
+of 256-byte pages, at most 255 of them, and at most one --tail-blob is
+accepted.  SYMBOL must lie in MODULE's
+immutable native suffix (--immutable-native): a warm respawn restores
+nothing there, so the patch survives, and a cell in restored data would be
+zeroed.  The file on disk is longer than the heap start; the seed's CKEND
+is the heap start, as before.  Without the option the output is
+byte-for-byte what it always was.
+
 An explicit --immutable-native MODULE opts into a shorter restore range.
 The module must export CKDATAEND at the first byte of an immutable native
 suffix (a zero-byte `export asm ckdataend()#0` / `end` before the helpers).
@@ -103,7 +120,11 @@ def dci(b, i):
 
 
 class Image:
-    def __init__(self, seed, rt):
+    def __init__(self, seed, rt, rtaddr=RELADDR):
+        # rtaddr: where rt sits, and with it the top of the PLASMA frame stack (the seed's
+        # TENANT).  RELADDR stays the base modules are ASSEMBLED for.  Only awk's own cook
+        # moves it (scripts/awkcook.py); every other tool keeps $2000 and its exact bytes.
+        self.rtaddr = rtaddr
         self.buf = bytearray(WINDOW_TOP - LOAD_BASE)
         if seed[0] != 0x4C:
             raise CookError('seed does not start with JMP')
@@ -111,12 +132,12 @@ class Image:
             raise CookError('seed lacks the CK cooked header at $0809 '
                             '(rebuild build/plasma.bin)')
         if rt[0] != 0x4C:
-            raise CookError('rt is not a flat -AOW image (no JMP at $2000)')
-        if len(seed) > RELADDR - LOAD_BASE:
-            raise CookError('seed overlaps $2000')
+            raise CookError('rt is not a flat -AOW image (no JMP at its base)')
+        if len(seed) > rtaddr - LOAD_BASE:
+            raise CookError('seed overlaps $%04X' % rtaddr)
         self.buf[0:len(seed)] = seed
-        self.buf[RELADDR - LOAD_BASE:RELADDR - LOAD_BASE + len(rt)] = rt
-        self.heap = RELADDR + len(rt)
+        self.buf[rtaddr - LOAD_BASE:rtaddr - LOAD_BASE + len(rt)] = rt
+        self.heap = rtaddr + len(rt)
         self.rt_end = self.heap
         self.log = []
 
@@ -156,7 +177,7 @@ class Image:
             'latin-1').upper()
 
     def find_cook_block(self):
-        lo = self.off(RELADDR)
+        lo = self.off(self.rtaddr)
         hi = self.off(self.rt_end)
         hits = [i for i in range(lo, hi - 3)
                 if self.buf[i:i + 4] == COOK_MAGIC]
@@ -168,8 +189,17 @@ class Image:
 
 
 class Cooker:
-    def __init__(self, img, search, const_prefix=(), immutable_native=()):
+    def __init__(self, img, search, const_prefix=(), immutable_native=(),
+                 tail_blobs=()):
         self.img = img
+        self.tail_blobs = list(tail_blobs)  # (MODULE, SYMBOL, bytes)
+        if len(self.tail_blobs) > 1:
+            raise CookError('--tail-blob given %d times; at most one is '
+                            'accepted (one blob)'
+                            % len(self.tail_blobs))
+        self.local_exports = {}             # MODULE -> {SYMBOL: address}
+        self.overlay_spans = []             # (MODULE, base, end) of --overlay modules
+        self.immutable_from = {}            # MODULE -> (first immutable byte, bytecode)
         self.search = search
         self.symtab = {}        # NAME -> bound address
         self.inits = []         # init thunk addresses, load order
@@ -193,7 +223,7 @@ class Cooker:
         if 'CMDSYS' not in self.symtab:
             raise CookError('rt export table has no CMDSYS entry')
         self.rt_data_end = img.r16(self.cook['cookdata'])
-        self.datasegs.append((RELADDR + 3, self.rt_data_end - (RELADDR + 3),
+        self.datasegs.append((img.rtaddr + 3, self.rt_data_end - (img.rtaddr + 3),
                               'rt data'))
 
     def find_file(self, name):
@@ -318,11 +348,13 @@ class Cooker:
                 nfix['lsb'] += 1
             p += 4
         # exports
+        self.local_exports[name] = {}
         for sym, val in exports:
             a = (val + modofst) & 0xFFFF
             if a >= bytecode:
                 a = self.lookupdef(a, deftbl)
             self.symtab[sym] = a
+            self.local_exports[name][sym] = a
         # init: the last thunk; kept, run by rt's cooked init
         if init:
             thunk, deflast = self.adddef(init + modofst, deflast)
@@ -368,11 +400,40 @@ class Cooker:
                                 f'restore boundary ${minimum:04X}..'
                                 f'${bytecode - 1:04X}')
             what += f' ({bytecode - data_end} B of immutable native not copied)'
+            self.immutable_from[name] = (data_end, bytecode)
         if data_end > data_start:
             self.datasegs.append((data_start, data_end - data_start, what))
         self.loaded.append((name, path, deftbl, modaddr, bytecode,
                             modaddr + imgsize, init + modofst if init else 0,
                             nfix, len(exports), deps))
+
+    def loadovl(self, name, base, entry_sym):
+        """Place MODULE as an OVERLAY: relocated to BASE, which lies in the window above the
+        cooked heap and is NOT part of the image, its imports bound to the modules already
+        placed.  Returns (BASE, entry address, the bytes).  The overlay has no restore
+        copy and its init is not run: the program loads the bytes at run time and calls
+        the entry (docs/PLASCUT.md 6, awk's parser)."""
+        img = self.img
+        name = name.upper()
+        before = len(self.loaded)
+        n_inits = len(self.inits)
+        n_segs = len(self.datasegs)
+        saved = img.heap
+        img.heap = base
+        self.loadmod(name)
+        end = img.heap
+        if len(self.loaded) != before + 1:
+            raise CookError(f'--overlay {name}: it depends on a module that was not loaded '
+                            'before it (an overlay may only import placed modules)')
+        entry = self.local_exports[name].get(entry_sym.upper())
+        if entry is None:
+            raise CookError(f'--overlay {name}: no local export {entry_sym.upper()}')
+        data = bytes(img.buf[img.off(base):img.off(end)])
+        del self.inits[n_inits:]
+        del self.datasegs[n_segs:]
+        img.heap = saved
+        self.overlay_spans.append((name, base, end))
+        return base, entry, data
 
     def finish(self, main):
         img = self.img
@@ -423,6 +484,45 @@ class Cooker:
         for (dst, n, what) in self.datasegs:
             copies.append((dst, srcs.get(dst, 0), n, what))
         cookheap = img.heap
+        # tail blobs: appended AFTER the heap start, so the heap grows
+        # over them; the module learns where they are from a patched cell
+        blobs = []
+        for modname, sym, data in self.tail_blobs:
+            modname = modname.upper()
+            if modname not in self.local_exports:
+                raise CookError(f'--tail-blob: module {modname} is not '
+                                'linked into this image')
+            cell = self.local_exports[modname].get(sym.upper())
+            if cell is None:
+                raise CookError(f'--tail-blob: {modname} has no local export '
+                                f'{sym.upper()}')
+            rng = self.immutable_from.get(modname)
+            if rng is None:
+                raise CookError(f'--tail-blob: {modname} is not cooked with '
+                                '--immutable-native')
+            if not (rng[0] <= cell and cell + 6 <= rng[1]):
+                raise CookError(f'--tail-blob: {modname}.{sym.upper()} at '
+                                f'${cell:04X} is outside the immutable native '
+                                f'suffix ${rng[0]:04X}-${rng[1]:04X} '
+                                '(it needs six bytes there)')
+            if len(data) == 0 or len(data) % 256:
+                raise CookError(f'--tail-blob: the blob is {len(data)} bytes; '
+                                'it must be a whole number of 256-byte pages')
+            if len(data) > 255 * 256:
+                raise CookError(f'--tail-blob: the blob is {len(data)} bytes; '
+                                'the limit is 255 pages (65280 bytes)')
+            addr = img.alloc(len(data), f'{modname}.{sym.upper()} tail blob')
+            img.buf[img.off(addr):img.off(addr) + len(data)] = data
+            img.w16(cell, addr)
+            img.w16(cell + 2, len(data))
+            img.w16(cell + 4, tail_sum(data))
+            blobs.append((modname, sym.upper(), addr, len(data), cell))
+        self.blobs = blobs
+        # the heap starts PAST the blob: nothing the program allocates can run over
+        # it before its init has copied it out; the init then releases the heap
+        # down to the blob (heapmark/heaprelease), reclaiming the dead copy
+        cookheap = img.heap
+        self.blob_start = blobs[0][2] if blobs else None
         # patch rt's cook block
         img.w16(self.cook['cookinits'], initlist)
         img.w16(self.cook['cookheap'], cookheap)
@@ -438,22 +538,59 @@ class Cooker:
         return cookheap, initlist, table, copies
 
 
+def tail_sum(data):
+    """The tail blob's checksum: Fletcher with end-around carry (mod 255:
+    s1 += byte, s2 += s1), returned as s1 | s2 << 8.  Mod 256 would give
+    every byte a weight periodic in 256, so page swaps and +d/-d pairs 256
+    bytes apart cancel (the N0d review; commons learning, N0e).  The program computes the same pair in a
+    few lines of 6502 (awknum.pla blobsum)."""
+    s1 = s2 = 0
+    for b in data:
+        s1 += b
+        if s1 > 255:
+            s1 = (s1 & 255) + 1
+        s2 += s1
+        if s2 > 255:
+            s2 = (s2 & 255) + 1
+    return s1 | s2 << 8
+
+
 ZERO_RUN = 12
 ZERO_RUN_RE = re.compile(b'\\x00{%d,}' % ZERO_RUN)
 CONST_MARK = bytes.fromhex('a55a3cc3')   # `word mutmark = $5AA5, $C33C`
 
 
 def cook(main, search, seed_path, rt_path, out_path, verbose=True,
-         const_prefix=(), immutable_native=()):
+         const_prefix=(), immutable_native=(), tail_blobs=(), rt_addr=RELADDR, overlays=()):
     with open(seed_path, 'rb') as f:
         seed = f.read()
     with open(rt_path, 'rb') as f:
         rt = f.read()
-    img = Image(seed, rt)
-    ck = Cooker(img, search, const_prefix, immutable_native)
+    img = Image(seed, rt, rt_addr)
+    # the seed must jump to where rt is: its TENANT (scripts/awkcook.py seed)
+    if rt_addr != RELADDR and bytes([0x4C, rt_addr & 255, rt_addr >> 8]) not in seed:
+        raise CookError('--rt-addr $%04X: the seed has no JMP $%04X (build it with awkcook.py seed)'
+                        % (rt_addr, rt_addr))
+    ck = Cooker(img, search, const_prefix, immutable_native, tail_blobs)
     ck.loadmod(main)
+    ovl_out = []
+    for mod, base, entry, path in overlays:
+        ovl_out.append((path,) + ck.loadovl(mod, base, entry))
     cookheap, initlist, table, copies = ck.finish(main)
-    data = bytes(img.buf[:img.off(cookheap)])
+    for name, base, end in ck.overlay_spans:
+        if end > WINDOW_TOP:
+            raise CookError(f'--overlay {name}: ends at ${end:04X}, past ${WINDOW_TOP:04X}')
+    for path, base, entry, data in ovl_out:
+        live = ck.blob_start if ck.blob_start is not None else cookheap
+        if base < live:
+            raise CookError(f'--overlay at ${base:04X} lies inside the live image (ends ${live:04X})')
+        tmp = f'{path}.tmp.{os.getpid()}'
+        with open(tmp, 'wb') as f:
+            f.write(struct.pack('<HHH', base, entry, len(data)) + data)
+        os.replace(tmp, path)
+        print(f'[plascut]   overlay {path}: {len(data)} B at ${base:04X}-${base + len(data):04X}, '
+              f'entry ${entry:04X}')
+    data = bytes(img.buf[:img.off(img.heap)])
     # Publish atomically: build/nas.cut is re-cooked by three image
     # builders (nas-librel, nas-selfmake, full-image) that the parallel
     # sweep runs in different lanes, and a reader that opens the file
@@ -466,7 +603,13 @@ def cook(main, search, seed_path, rt_path, out_path, verbose=True,
     if verbose:
         print(f'[plascut] {main}: {out_path} = {len(data)} bytes, '
               f'$0800-${cookheap:04X}; heap left '
-              f'{WINDOW_TOP - cookheap} bytes')
+              f'{WINDOW_TOP - cookheap} bytes'
+              + (f' ({WINDOW_TOP - ck.blob_start} once numinit releases the '
+                 f'blob)' if ck.blob_start else ''))
+        for modname, sym, addr, n, cell in ck.blobs:
+            print(f'[plascut]   tail blob {modname}.{sym} (cell ${cell:04X}): '
+                  f'{n} B at ${addr:04X}-${addr + n:04X}, the heap starts '
+                  f'over it')
         print(f'[plascut]   seed {len(seed)} B, rt {len(rt)} B '
               f'($2000-${img.rt_end:04X})')
         for (name, path, deftbl, modaddr, bytecode, end, init, nfix,
@@ -493,6 +636,9 @@ def main(argv=None):
     ap.add_argument('--seed', default=os.path.join(ROOT, 'build',
                                                    'plasma.bin'))
     ap.add_argument('--rt', default=os.path.join(ROOT, 'build', 'rt.mod'))
+    ap.add_argument('--rt-addr', type=lambda x: int(x, 0), default=RELADDR,
+                    help='where rt is assembled and loaded, i.e. the top of the frame stack '
+                         '(default $2000; only awk moves it: scripts/awkcook.py)')
     ap.add_argument('-q', '--quiet', action='store_true')
     ap.add_argument('--const-prefix', action='append', default=[],
                     metavar='MODULE',
@@ -505,12 +651,46 @@ def main(argv=None):
                     help='MODULE asserts that [export CKDATAEND, bytecode) '
                          'is immutable native text/data: omit its pristine '
                          'copy; requires a module-local boundary export')
+    ap.add_argument('--tail-blob', action='append', default=[],
+                    metavar='MODULE:SYMBOL=FILE',
+                    help='append FILE after the restore table, start the '
+                         'heap over it, and patch (address, length, '
+                         'checksum) into the six-byte cell at MODULE\'s '
+                         'local export SYMBOL (at most one)')
+    ap.add_argument('--overlay', action='append', default=[],
+                    metavar='MODULE:BASE:ENTRY:FILE',
+                    help='place MODULE at BASE (outside the image, above its heap), bound to the '
+                         'cooked modules, and write FILE = base, entry thunk of the local export '
+                         'ENTRY, length, bytes (all little-endian words)')
     a = ap.parse_args(argv)
+    overlays = []
+    for spec in a.overlay:
+        try:
+            mod, base, entry, path = spec.split(':', 3)
+            overlays.append((mod, int(base, 0), entry, path))
+        except ValueError as e:
+            print(f'plascut: bad --overlay {spec!r}: {e}', file=sys.stderr)
+            return 1
     search = a.libdir or [os.path.join(ROOT, 'build')]
+    blobs = []
+    if len(a.tail_blob) > 1:
+        print('plascut: --tail-blob given %d times; at most one is accepted '
+              '(one blob)' % len(a.tail_blob),
+              file=sys.stderr)
+        return 1
+    for spec in a.tail_blob:
+        try:
+            left, path = spec.split('=', 1)
+            mod, sym = left.split(':', 1)
+            with open(path, 'rb') as f:
+                blobs.append((mod, sym, f.read()))
+        except (ValueError, OSError) as e:
+            print(f'plascut: bad --tail-blob {spec!r}: {e}', file=sys.stderr)
+            return 1
     try:
         return cook(a.module, search, a.seed, a.rt, a.out,
-                    verbose=not a.quiet, const_prefix=a.const_prefix,
-                    immutable_native=a.immutable_native)
+                    verbose=not a.quiet, const_prefix=a.const_prefix, rt_addr=a.rt_addr,
+                    immutable_native=a.immutable_native, tail_blobs=blobs, overlays=overlays)
     except CookError as e:
         print(f'plascut: {e}', file=sys.stderr)
         return 1

@@ -20,6 +20,10 @@ MAME, no network), and holds the rows:
   5. a tagged HEAD builds the release maux-V, candidate false, tag vV.
   6. the release path refuses a VERSION that ends in -rc-<hex>, even
      with the matching tag.
+  12. the long out-of-sweep gates (scripts/long_gates.json): a missing
+     evidence record, a changed SHARED path and a changed OWNED path each
+     refuse a candidate (and the shared one a release), naming the path;
+     a fresh record packages.
   7. a candidate bundle renamed to the release name fails --verify; so
      does a candidate whose manifest flag was flipped; so does a bundle
      with one flipped byte.
@@ -38,6 +42,7 @@ ROOT = HERE.parent
 REAL_GATE = ROOT / "scripts" / "check_publish.py"
 sys.path.insert(0, str(HERE))
 from build_release import IMAGE_BYTES, VOL_BLOCKS  # noqa: E402
+import sane_stage  # noqa: E402
 
 PACKAGER = HERE / "build_release.py"
 VERSION = "9.9.9"
@@ -141,6 +146,14 @@ def main():
             row("candidate image and source carry the rc name",
                 m.get("boot_image") == f"{rc_name}.po"
                 and m.get("source_archive") == f"{rc_name}-source.tar.gz")
+            tp = m.get("third_party") or []
+            row("manifest lists the third-party code on the disk: /usr/lib/SANE "
+                "with its pinned sha256, the Apple source and the terms",
+                len(tp) == 1 and tp[0].get("path") == "/usr/lib/SANE"
+                and tp[0].get("sha256") == sane_stage.OUT_SHA256
+                and tp[0].get("bytes") == 6144
+                and tp[0].get("derived_from", {}).get("sha256") == sane_stage.IN_SHA256
+                and "Apple" in tp[0].get("terms", ""), str(tp))
             v = packager(repo, "--verify", str(bundle))
             row("candidate SHA256SUMS verifies (packager --verify)",
                 v.returncode == 0, v.stderr.strip()[-200:])
@@ -207,6 +220,24 @@ def main():
             row("a candidate renamed to the release name fails --verify",
                 v.returncode != 0 and "manifest" in v.stderr, v.stderr[-200:])
 
+            nothird = Path(scratch) / "nothird" / rc_name
+            shutil.copytree(bundle, nothird)
+            mf = nothird / "MANIFEST.json"
+            mj = json.loads(mf.read_text())
+            mj["third_party"] = []
+            mf.write_text(json.dumps(mj, indent=2, sort_keys=True) + "\n")
+            # keep SHA256SUMS honest, so ONLY the missing record can fail it
+            sums = nothird / "SHA256SUMS"
+            lines = []
+            for ln in sums.read_text().splitlines():
+                member = ln.partition("  ")[2]
+                digest = hashlib.sha256((nothird / member).read_bytes()).hexdigest()
+                lines.append(f"{digest}  {member}\n")
+            sums.write_text("".join(lines))
+            v = packager(repo, "--verify", str(nothird))
+            row("a manifest that drops the third-party SANE record fails --verify",
+                v.returncode != 0 and "third_party" in v.stderr, v.stderr[-200:])
+
             flipped = Path(scratch) / "flipped" / rc_name
             shutil.copytree(bundle, flipped)
             mf = flipped / "MANIFEST.json"
@@ -263,6 +294,80 @@ def main():
             r.returncode == 0 and arc.exists() and again.exists()
             and arc.read_bytes() == again.read_bytes(),
             r.stderr.strip()[-200:])
+
+        # 12. THE LONG GATES (scripts/long_gates.json): the packager refuses
+        # when a long out-of-sweep gate's evidence is missing or any of its
+        # trigger paths, OWNED or SHARED, differs from the recorded run. The
+        # fixture is its own scratch repo with a one-gate manifest. Each
+        # refusal row is paired with the fresh-record row beside it, so a
+        # packager that never refuses fails the refusals and one that always
+        # refuses fails the control.
+        r12 = Path(scratch) / "repo12"
+        r12.mkdir()
+        git("init", "-q", cwd=r12)
+        for rel in ("docs", "scripts", "src/own", "src/shr"):
+            (r12 / rel).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / "dependencies.lock.json",
+                        r12 / "dependencies.lock.json")
+        (r12 / "docs" / "SUPPORT.md").write_text("support\n")
+        (r12 / "docs" / "KNOWN-LIMITATIONS.md").write_text("limits\n")
+        shutil.copyfile(repo / "scripts" / "check_publish.py",
+                        r12 / "scripts" / "check_publish.py")
+        (r12 / "INTERNAL.md").write_text("handoff notes, never published\n")
+        (r12 / "scripts" / "drv.py").write_text("X = 1\n")
+        (r12 / "src" / "own" / "a.txt").write_text("a\n")
+        (r12 / "src" / "shr" / "b.txt").write_text("b\n")
+        (r12 / "scripts" / "long_gates.json").write_text(json.dumps({
+            "schema": 1, "ratchet": 1, "elsewhere": [], "gates": [{
+                "gate": "check-long", "script": "scripts/drv.py",
+                "reason": "fixture", "owned": ["src/own/", "scripts/drv.py",
+                                               "scripts/long_gates.json"],
+                "shared": ["src/shr/"],
+                "evidence": "scripts/long_gate_evidence/check-long.json"}]}))
+        git("add", "-A", cwd=r12)
+        git("commit", "-q", "-m", "c1", cwd=r12)
+        tested = git("rev-parse", "HEAD", cwd=r12)
+
+        def commit12(path, text, msg):
+            p = r12 / path
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+            git("add", "-A", cwd=r12)
+            git("commit", "-q", "-m", msg, cwd=r12)
+
+        def cand12(tag):
+            d = Path(scratch) / ("dist12-" + tag)
+            return packager(r12, "--version", VERSION, "--candidate",
+                            "--output-root", str(d), "--image", image), d
+
+        r, d = cand12("none")
+        row("long gate: a missing evidence record refuses a candidate",
+            r.returncode != 0 and "no current evidence" in r.stderr
+            and "check-long" in r.stderr and not list(d.glob("maux-*")),
+            r.stderr.strip()[-200:])
+        commit12("scripts/long_gate_evidence/check-long.json", json.dumps(
+            {"gate": "check-long", "sha": tested}), "evidence")
+        r, d = cand12("fresh")
+        row("long gate: a fresh record packages a candidate",
+            r.returncode == 0 and len(list(d.glob("maux-*"))) == 1,
+            r.stderr.strip()[-200:])
+        commit12("src/shr/b.txt", "changed\n", "shared change")
+        r, d = cand12("shared")
+        row("long gate: a changed SHARED path refuses a candidate, naming it",
+            r.returncode != 0 and "src/shr/b.txt" in r.stderr
+            and not list(d.glob("maux-*")), r.stderr.strip()[-200:])
+        git("tag", "-a", f"v{VERSION}", "-m", "t", cwd=r12)
+        d = Path(scratch) / "dist12-rel"
+        r = packager(r12, "--version", VERSION, "--output-root", str(d),
+                     "--image", image)
+        row("long gate: the same stale shared path refuses a RELEASE",
+            r.returncode != 0 and "src/shr/b.txt" in r.stderr
+            and not list(d.glob("maux-*")), r.stderr.strip()[-200:])
+        commit12("src/own/a.txt", "changed\n", "owned change")
+        r, d = cand12("owned")
+        row("long gate: a changed OWNED path refuses a candidate, naming it",
+            r.returncode != 0 and "src/own/a.txt" in r.stderr
+            and not list(d.glob("maux-*")), r.stderr.strip()[-200:])
 
     # 11. The REAL oracle's machine mode, against the REAL tree. Rows 8
     # to 10 drive a STUB check_publish, so by construction they prove

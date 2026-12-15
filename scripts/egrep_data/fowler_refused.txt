@@ -1,0 +1,5 @@
+fowler:basic.dat	74	'((((((((((((((((((((((((((((((x))))))))))))))))))))))))))))))'	'x'	groups nested too deeply
+fowler:basic.dat	75	'((((((((((((((((((((((((((((((x))))))))))))))))))))))))))))))*'	'xx'	groups nested too deeply
+spencer	9.10	'a[0-[=x=]]'	corpus error ERANGE but this tool accepts
+spencer	9.14	'a[0-[:digit:]]'	corpus error ERANGE but this tool accepts
+spencer	9.31	'a[a-b-c]'	corpus error ERANGE but this tool accepts

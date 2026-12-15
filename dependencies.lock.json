@@ -228,7 +228,7 @@
         {"name": "BRKR", "aux": 53, "bytes": 125, "sha256": "8cc75e01896cc1f7cc9e644fc2f77f9fe5114113d11751f8daf016ae86f540bf"},
         {"name": "CMDPATHR", "aux": 114, "bytes": 176, "sha256": "b3a0319e982704c2d18332696d8736ef1e23d278f7ff49789d4491993204765b"},
         {"name": "CPTREER", "aux": 604, "bytes": 1768, "sha256": "84578525ab91314907c4ddc3824abf7bd813ebd24390a9931352dc08ab8d73fa"},
-        {"name": "CPTREE2R", "aux": 597, "bytes": 1829, "sha256": "cd95d5f2f85a5a46feb2688ac88e92ec08da3e1c43c4b5d869a1f4525e94003f"},
+        {"name": "CPTREE2R", "aux": 668, "bytes": 1952, "sha256": "ec3b203db653376a1a2ff294edad0d9a552fa3cefc511d4b486c2be3beb2f678"},
         {"name": "CPTREEBSSR", "aux": 945, "bytes": 1602, "sha256": "160c98a6e7bfabe3067224bdec3cece4d941597a1401a2ad857356eb2f733c11"},
         {"name": "CREATR", "aux": 141, "bytes": 562, "sha256": "0802db368c15b716ec05e4fb4686e0e7ab759397de3d191fb5016a486f5c8374"},
         {"name": "ENVR", "aux": 190, "bytes": 322, "sha256": "63e3ed06d256bb22a2ded48419154a5b7a39f4849e65807cdf2264bc1f1053a9"},
@@ -236,14 +236,15 @@
         {"name": "GLOBR", "aux": 328, "bytes": 665, "sha256": "f68d5f0bb5a5bfdd65ef5a3dc18655ba7bf6ba57ddc8f2d181fa675d7b47255c"},
         {"name": "HEXR", "aux": 61, "bytes": 175, "sha256": "762779f3dddcf7cc7dd8a2dc6395e1260a3596f6c3beafb301534b628059db0b"},
         {"name": "LIBABSSR", "aux": 1927, "bytes": 3357, "sha256": "cb6eac28dd90093744427006fb92ae3a3bd69b5f3605d4b85c5031575be2f71b"},
+        {"name": "MKFIFOR", "aux": 59, "bytes": 231, "sha256": "9db6f4ea4217d3ec1490ce62eb66271483e0bce5b240965380ccf22be3ee0675"},
         {"name": "MLIR", "aux": 207, "bytes": 338, "sha256": "6d292be4022b5eaa6672545ecb6e51912fcb3df08d48fe22be87807fc8b35780"},
         {"name": "NUMR", "aux": 129, "bytes": 214, "sha256": "b53774f5a9af2ef19dced15b802198368cfe8dca7ab5fe2cd35cb5dfce5ddd3c"},
         {"name": "PATHRESR", "aux": 325, "bytes": 750, "sha256": "16752e8729c0d6b22ee1c95e5c0aa0474547a8f7a7c28bb1cbfce018ae4e66f1"},
         {"name": "PATHTABR", "aux": 6, "bytes": 18, "sha256": "ded60979d54d688c0564a2cef7e9f9ecd0bd9439d51e796912c814c44ec7670d"},
         {"name": "PRINTR", "aux": 130, "bytes": 557, "sha256": "175892f9e472d4abe35479735206ff1067f79c1ed74b23c28244c9f45239c4d5"},
-        {"name": "READDIRR", "aux": 557, "bytes": 1313, "sha256": "2353b7ba377f15fa6b63d715bb9b710c2fcfc60be4f10a558bbeeade5d4ae2b3"},
+        {"name": "READDIRR", "aux": 573, "bytes": 1329, "sha256": "7f808d05df3d3b2c58555dd2812b4532d7228684ee888766de0561b5e14ccb4a"},
         {"name": "READFOLDR", "aux": 13, "bytes": 25, "sha256": "3c22a5416ae8cd2d462bb16a4361816a40bf4bd602d81a2e47af7103276cea13"},
-        {"name": "READSYNR", "aux": 546, "bytes": 1186, "sha256": "d17850aa6d43c91c204c2f99cf654a23ed29592f6049746afa8023dcedf91958"},
+        {"name": "READSYNR", "aux": 546, "bytes": 1186, "sha256": "2f12b4d58623147284376ca0722dd706354e07d6ef1daa1cab8d66ad9d9160a0"},
         {"name": "READSYSR", "aux": 32, "bytes": 101, "sha256": "cd96052c89e21e20e1d66899426724bd40a1848bb69dc6ec76693c359bc27a0b"},
         {"name": "REGEXR", "aux": 1248, "bytes": 1754, "sha256": "da9fdf938ce94acf1e2a7afb4f84bff607afc7af8208b05b2fa2ce2299d2a823"},
         {"name": "REGEX2R", "aux": 1603, "bytes": 2056, "sha256": "6f66bc0c1d9cde618b84db458a8b5f958b92e1fbd0015feebda9cf4a8754150c"},
@@ -259,5 +260,46 @@
         {"name": "SYSVROOTR", "aux": 12, "bytes": 39, "sha256": "645f8f2548e4edcabae6a910fdb09c08c02f80d37439fc1c456f918b95bf9a47"}
       ]
     }
+  },
+  "corpora": {
+    "comment": "External test corpora, fetched at IMMUTABLE commits and verified by sha256 (scripts/check_corpus_pins.py, make check-corpus-pins). Not provisioned by bootstrap-deps: vendor/ is gitignored and `make vendor-fowler` fills it. Upstream test data is BSD/MIT licensed.",
+    "files": [
+      {
+        "path": "vendor/fowler/basic.dat",
+        "repo": "golang/go",
+        "commit": "2a61b3c59088115245d084d5ae07dd4be5fbe1b0",
+        "src": "src/regexp/testdata/basic.dat",
+        "url": "https://raw.githubusercontent.com/golang/go/2a61b3c59088115245d084d5ae07dd4be5fbe1b0/src/regexp/testdata/basic.dat",
+        "bytes": 8595,
+        "sha256": "4fafe8de5fc2462cedbb9af53314fb4bb1d5418142970ed0ace69210b18fe4a4"
+      },
+      {
+        "path": "vendor/fowler/nullsubexpr.dat",
+        "repo": "golang/go",
+        "commit": "5d481abc87643146a3a3ee9f005ca01c7715772a",
+        "src": "src/regexp/testdata/nullsubexpr.dat",
+        "url": "https://raw.githubusercontent.com/golang/go/5d481abc87643146a3a3ee9f005ca01c7715772a/src/regexp/testdata/nullsubexpr.dat",
+        "bytes": 1888,
+        "sha256": "b3efa203749c79e51e4e9cb8cfd378bb8139bcdefc49d97f71e80218db2fc39b"
+      },
+      {
+        "path": "vendor/fowler/repetition.dat",
+        "repo": "golang/go",
+        "commit": "c007ce824d9a4fccb148f9204e04c23ed2984b71",
+        "src": "src/regexp/testdata/repetition.dat",
+        "url": "https://raw.githubusercontent.com/golang/go/c007ce824d9a4fccb148f9204e04c23ed2984b71/src/regexp/testdata/repetition.dat",
+        "bytes": 6768,
+        "sha256": "d0cd1f1e7774d01138002ee80262f3cb5fe7ef44d1c7f5c538d3953b409a5eca"
+      },
+      {
+        "path": "vendor/fowler/reg.test",
+        "repo": "tcltk/tcl",
+        "commit": "a10c0fce6a19cf6115547b2cfa5e6e24705aa984",
+        "src": "tests/reg.test",
+        "url": "https://raw.githubusercontent.com/tcltk/tcl/a10c0fce6a19cf6115547b2cfa5e6e24705aa984/tests/reg.test",
+        "bytes": 43675,
+        "sha256": "9bd7f173a618008e2df5d486568a5cd349c3fcde9de7cc88011d2e31adb3dfac"
+      }
+    ]
   }
 }

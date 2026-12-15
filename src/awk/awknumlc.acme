@@ -1,0 +1,3673 @@
+;**********************************************************
+;*
+;* awknumlc.acme -- AWKNUM's language-card segment
+;*
+;* The number layer's parser and printf, in 65C02 assembly,
+;* running from the process's own language card.  The design
+;* and the measurements are docs/AWK-NOTES.md sec 11 (11.10 is
+;* this file).
+;*
+;* THE SPLIT.  src/awk/awknum.pla (the LOW image) keeps the
+;* int32 fast path, the SANE call shims, the arithmetic
+;* wrappers and the loader.  Everything that decimal TEXT needs
+;* is here: numparse, numfmt (d i o u x X e E f F g G), the
+;* decimal records, exact digits past SANE's 28.  Both halves
+;* include src/awk/inc/awknummap.inc (zero page, the card map,
+;* the entry table's addresses).
+;*
+;* HOW IT GETS THERE.  scripts/plascut.py appends the assembled
+;* file (build/awknumlc.bin) to the cooked image as a TAIL
+;* BLOB; the cooked heap starts PAST it.  numinit() checks the
+;* blob's checksum and copies it into the card on a COLD start
+;* only -- pages 0-15 to $D000-$DFFF of the $C08B bank (segment
+;* A), pages 16-19 to $F800-$FBFF (segment B, common), pages 20
+;* on to $D000 of the OTHER bank, $C083 (segment E, the exact
+;* engine) -- then releases the heap down to the blob, so the
+;* dead copy is heap again.  A warm respawn finds the card
+;* intact and copies nothing.  CODE ONLY: copyin refuses a
+;* process address at or above $D000, so no syscall buffer and
+;* no string a syscall reads may live here.  The variables sit
+;* at $FC60, past segment B; every one is written before it is
+;* read.
+;*
+;* CALLING.  The low image JMPs through the entry table (the
+;* first 15 bytes below).  An entry runs with X = the PLASMA
+;* eval-stack index, saves it in NSV, and returns by RTS like
+;* any asm def.  Inside, JSR/RTS: a routine may use A, X, Y
+;* and every cell of the map; X does not survive a JSR.  The
+;* cells are shared state -- one number layer, one call at a
+;* time.  SANE is not reentrant: no signal path may run a
+;* number operation while a SANE call is in flight.
+;*
+;* ROUTINES (-> calls)
+;*   entries   nparse nfmt ntrunc nistrunc ncls
+;*   parse     p_scan p_digit acc10 p_adv  p_exp  p_final p_mid
+;*   printf    print -> print_dext print_uns print_ext
+;*             fmt_int fmt_f fmt_e fmt_g fmt_gx fmt_gf pad
+;*   emit      put_ch put_n put_sign put_alt put_dig put_digs
+;*             put_ints put_frac put_exp put_special
+;*   digits    utoa utoa_digs neg32 get_mag clamp_d u_digits
+;*             u_div
+;*   SANE      sane_call toext classify trunc
+;*   exact     (segment B) ex_fmt_call ex_cmp_call getdig p_mid
+;*             mkcell;  (segment E, the other bank) ex_fmt
+;*             ex_gen ex_cmp bin2bcd bcd_dbl bcd_ascii num_setup
+;*             mul10 rnd_ascii put_d
+;*
+;* DIALECT.  ACME 0.97, 65C02, lower case, no macros.  A
+;* cheap local (@name) lives between two global labels, so
+;* every routine owns its labels.  Lines stay within 64
+;* columns.
+;**********************************************************
+!cpu 65c02
+!source "vmsrc/plvmzp.inc"
+!source "inc/awknummap.inc"
+
+;----------------------------------------------------------
+; the decimal record, page $FD.  SANE's FOB2D writes it and
+; FOD2B reads it: a 16-bit sign, a 16-bit exponent, a length
+; byte and the ASCII digits.  The record SANE sees is 28 digits
+; long; the exact-digits path fills up to 250.
+;----------------------------------------------------------
+DREC    =   $FD00
+DSGN    =   DREC            ; word: 0 positive, 1 negative
+DEXP    =   DREC+2          ; word: exponent of the LAST digit
+DLEN    =   DREC+4          ; byte: digit count
+DDIG    =   DREC+5          ; the digits, most significant first
+
+;----------------------------------------------------------
+; the glue's variables: the last 160 bytes of segment B's
+; last page.  Chained, so no two overlap; the page check
+; below is the fence.  Every cell is written before it is read
+; (the blob delivers zeros), and the zero-page work cells
+; (WP SP NL PV T1-T3 LIM, NR NT ...) are in awknummap.inc.
+;----------------------------------------------------------
+VARBASE =   $FC60
+XV      =   VARBASE         ; 10: the extended value in use
+ICO     =   XV+10           ; 8: comp operand for FOZ2X
+SQ      =   ICO+8           ; 6: up to three operand pointers
+SOP     =   SQ+6            ; 2: SANE opword
+SQN2    =   SOP+2           ; 1: bytes of SQ in use (2 each)
+; -- the parser
+P0      =   SQN2+1          ; 2: first byte of the text
+CONS    =   P0+2            ; 2: characters consumed (result)
+PDX     =   CONS+2          ; 2: decimal exponent of the digits
+PEX     =   PDX+2           ; 2: the e-digits' value (max 9999)
+EL      =   PEX+2           ; 2: text left after the 'e'
+PNEG    =   EL+2            ; 1: a '-' was seen
+PND     =   PNEG+1          ; 1: digits kept for D (max 28)
+PIK     =   PND+1           ; 1: NR still holds the integer
+PSDOT   =   PIK+1           ; 1: past the decimal point
+PSAW    =   PSDOT+1         ; 1: at least one digit was seen
+PHE     =   PSAW+1          ; 1: an exponent was consumed
+PES     =   PHE+1           ; 1: the exponent's sign
+PDG     =   PES+1           ; 1: the digit being taken
+PSTK    =   PDG+1           ; 1: a digit past the 28th was nonzero
+PNX     =   PSTK+1          ; 1: digits stored in DDIG (max 250)
+PST2    =   PNX+1           ; 1: a digit past the 250th was nonzero
+; -- printf
+BST     =   PST2+1          ; 1: digit style: 0 float, 1 fixed
+FCV     =   BST+1           ; 1: the conversion letter
+FFL     =   FCV+1           ; 1: flags (F_MINUS...)
+FUP     =   FFL+1           ; 1: upper-case conversion
+FNEG    =   FUP+1           ; 1: print a '-'
+FOVF    =   FNEG+1          ; 1: output refused (cap reached)
+FBAD    =   FOVF+1          ; 1: unsupported conversion
+FPR     =   FBAD+1          ; 2: precision (negative: none)
+FPS     =   FPR+2           ; 1: a precision was given
+FWD     =   FPS+1           ; 2: width
+FCN     =   FWD+2           ; 2: repeat count
+FXX     =   FCN+2           ; 2: decimal exponent
+FPT     =   FXX+2           ; 2: digits before the point
+FNF     =   FPT+2           ; 2: digits after the point
+FST     =   FNF+2           ; 1: characters before the digits
+FOUT    =   FST+1           ; 2: start of the output
+FIX     =   FOUT+2          ; 2: digit index
+FDN     =   FIX+2           ; 1: digits in DIGS
+FPP     =   FDN+1           ; 2: %g precision
+FSP     =   FPP+2           ; 1: 1 infinity, 2 NaN
+FWPS    =   FSP+1           ; 2: saved output pointer
+DIGS    =   FWPS+2          ; 32: the digits of an integer
+UV      =   DIGS+32         ; 8: a uint64 (%o %u %x)
+; -- exact digits (segment E, ex_*; p_mid, mkcell)
+XSAVE   =   UV+8            ; 10: the midpoint M (and p_mid's sum)
+DLH     =   XSAVE+10        ; 1: the exact store's digit count, high byte
+PG      =   DLH+1           ; 1: the midpoint's half-ulp bit
+VAREND  =   PG+1
+!if VAREND > $FD00 { !error "variables overflow" }
+
+;----------------------------------------------------------
+; printf flags (the PLASMA side passes the same bits)
+;----------------------------------------------------------
+F_MINUS =   1
+F_PLUS  =   2
+F_SPACE =   4
+F_ALT   =   8
+F_ZERO  =   16
+
+;----------------------------------------------------------
+; SANE opwords used here
+;----------------------------------------------------------
+FOD2B   =   $0009
+FOB2D   =   $000B
+FOZ2X   =   $000E
+FOSETENV =  $0001
+FFCOMP  =   $0500
+SANE    =   $E000           ; FP6502's entry
+
+        * = $D000
+;==========================================================
+; THE ENTRY TABLE: five JMPs, the first 15 bytes of segment A.
+; The low image calls these addresses (inc/awknummap.inc); the
+; assertions below keep the two in step.
+;==========================================================
+gl_nparse   jmp nparse
+gl_nfmt     jmp nfmt
+gl_ntrunc   jmp ntrunc
+gl_nistrunc jmp nistrunc
+gl_ncls     jmp ncls
+!if gl_nparse != GL_NPARSE   { !error "entry table moved" }
+!if gl_nfmt != GL_NFMT       { !error "entry table moved" }
+!if gl_ntrunc != GL_NTRUNC   { !error "entry table moved" }
+!if gl_nistrunc != GL_NISTRUNC { !error "entry table moved" }
+!if gl_ncls != GL_NCLS       { !error "entry table moved" }
+
+;==========================================================
+; nparse(d, p, n) -- numparse's body.  The longest decimal
+; prefix of the n bytes at p (the high bit of each byte is
+; ignored, so maux and ProDOS text both read) becomes a cell at
+; d.
+;   in    eval stack n, p, d (n on top); pops 3
+;   out   the number of bytes consumed (0: no number, d = 0)
+;   uses  NSV NL SP P0 NPD and the parser cells
+;==========================================================
+nparse
+        stx     NSV
+        lda     ESTKL,x             ; n
+        sta     NL
+        lda     ESTKH,x
+        sta     NL+1
+        lda     ESTKL+1,x           ; p
+        sta     SP
+        sta     P0
+        lda     ESTKH+1,x
+        sta     SP+1
+        sta     P0+1
+        lda     ESTKL+2,x           ; d
+        sta     NPD
+        lda     ESTKH+2,x
+        sta     NPD+1
+        jsr     p_scan              ; sign, digits, '.'
+        jsr     p_exp               ; [eE][+-]digits
+        jsr     p_final             ; the cell
+        ldx     NSV
+        inx                         ; 3 args in, 1 result out
+        inx
+        lda     CONS
+        sta     ESTKL,x
+        lda     CONS+1
+        sta     ESTKH,x
+        rts
+
+;==========================================================
+; nfmt(out, cap, a, conv, flags, width, prec) -- numfmt's body.
+; One number, C printf: d i o u x X e E f F g G.
+;   in    eval stack, 7 words, prec on top; pops 7.  a is a
+;         cell, flags are F_MINUS..F_ZERO, prec < 0 means none
+;   out   the length of the text at out; -1 if it would not fit
+;         in cap bytes (nothing at or past out+cap is written);
+;         -2 for a conversion this layer does not do
+;   uses  NSV PV WP LIM and the printf cells
+;==========================================================
+nfmt
+        stx     NSV
+        lda     ESTKL,x             ; prec
+        sta     FPR
+        lda     ESTKH,x
+        sta     FPR+1
+        lda     ESTKL+1,x           ; width
+        sta     FWD
+        lda     ESTKH+1,x
+        sta     FWD+1
+        lda     ESTKL+2,x           ; flags
+        sta     FFL
+        lda     ESTKL+3,x           ; conv
+        sta     FCV
+        lda     ESTKL+4,x           ; a: the cell
+        sta     PV
+        lda     ESTKH+4,x
+        sta     PV+1
+        lda     ESTKL+6,x           ; out
+        sta     WP
+        lda     ESTKH+6,x
+        sta     WP+1
+        clc                         ; LIM = out + cap, saturated
+        lda     ESTKL+5,x
+        adc     WP
+        sta     LIM
+        lda     ESTKH+5,x
+        adc     WP+1
+        sta     LIM+1
+        bcc     @limit
+        lda     #$FF
+        sta     LIM
+        sta     LIM+1
+@limit  jsr     print
+        ldx     NSV                 ; 7 args in, 1 result out
+        txa
+        clc
+        adc     #6
+        tax
+        lda     FBAD
+        bne     @bad
+        lda     FOVF
+        bne     @over
+        sec                         ; the length
+        lda     WP
+        sbc     FOUT
+        sta     ESTKL,x
+        lda     WP+1
+        sbc     FOUT+1
+        sta     ESTKH,x
+        rts
+@over   lda     #$FF                ; -1: does not fit
+        sta     ESTKL,x
+        sta     ESTKH,x
+        rts
+@bad    lda     #$FE                ; -2: not a conversion we do
+        sta     ESTKL,x
+        lda     #$FF
+        sta     ESTKH,x
+        rts
+
+;==========================================================
+; ntrunc(c) -- truncate the extended cell c toward zero, in
+; place.
+;   in    eval stack c; pops 1
+;==========================================================
+ntrunc
+        stx     NSV
+        lda     ESTKL,x
+        sta     PV
+        lda     ESTKH,x
+        sta     PV+1
+        ldy     #9
+@in     lda     (PV),y
+        sta     XV,y
+        dey
+        bpl     @in
+        jsr     trunc
+        ldy     #9
+@out    lda     XV,y
+        sta     (PV),y
+        dey
+        bpl     @out
+        ldx     NSV
+        inx
+        rts
+;==========================================================
+; nistrunc(a) -- is the extended cell a already integral?
+;   in    eval stack a
+;   out   1 or 0
+;==========================================================
+nistrunc
+        stx     NSV
+        lda     ESTKL,x
+        sta     PV
+        lda     ESTKH,x
+        sta     PV+1
+        ldy     #9
+@in     lda     (PV),y
+        sta     XV,y
+        dey
+        bpl     @in
+        jsr     trunc
+        ldx     NSV
+        ldy     #9
+@cmp    lda     (PV),y              ; unchanged by trunc?
+        cmp     XV,y
+        bne     @no
+        dey
+        bpl     @cmp
+        lda     #1
+        bra     @ret
+@no     lda     #0
+@ret    sta     ESTKL,x
+        stz     ESTKH,x
+        rts
+;==========================================================
+; ncls(c) -- the class of the cell c.
+;   in    eval stack c
+;   out   0 finite or int32, 1 infinity (or past the double
+;         range), 2 NaN
+;==========================================================
+ncls
+        stx     NSV
+        lda     ESTKL,x
+        sta     PV
+        lda     ESTKH,x
+        sta     PV+1
+        jsr     toext
+        jsr     classify
+        ldx     NSV
+        sta     ESTKL,x
+        stz     ESTKH,x
+        rts
+
+;==========================================================
+; put_ch -- append the character in A at WP.
+;   in    A = the character; WP, LIM
+;   out   WP + 1; or, once WP has reached LIM, the character is
+;         dropped and FOVF counts the refusal.  A text of
+;         exactly cap bytes fits: the byte AT LIM is never
+;         written.
+;   uses  A only (X, Y survive)
+;==========================================================
+put_ch
+        pha
+        lda     WP+1
+        cmp     LIM+1
+        bcc     @room
+        bne     @full
+        lda     WP
+        cmp     LIM
+        bcs     @full
+@room   pla
+        sta     (WP)
+        inc     WP
+        bne     @done
+        inc     WP+1
+@done   rts
+@full   pla
+        inc     FOVF
+        rts
+
+;==========================================================
+; put_n -- append the character in A, FCN (16 bits) times.
+;   in    A, FCN
+;   uses  T3
+;==========================================================
+put_n
+        sta     T3
+@loop   lda     FCN
+        ora     FCN+1
+        beq     @done
+        lda     T3
+        jsr     put_ch
+        lda     FCN
+        bne     @lo
+        dec     FCN+1
+@lo     dec     FCN
+        bra     @loop
+@done   rts
+
+;==========================================================
+; put_sign -- append '-', '+' or ' ' as FNEG and the flags say.
+;   in    FNEG, FFL
+;   out   FST = 1 if one was written (the zero-fill insertion
+;         point of pad), else 0
+;==========================================================
+put_sign
+        stz     FST
+        lda     FNEG
+        beq     @plus
+        lda     #'-'
+        bra     @put
+@plus   lda     FFL
+        and     #F_PLUS
+        beq     @space
+        lda     #'+'
+        bra     @put
+@space  lda     FFL
+        and     #F_SPACE
+        beq     @none
+        lda     #' '
+@put    jsr     put_ch
+        lda     #1
+        sta     FST
+@none   rts
+
+;==========================================================
+; put_dig -- append digit FIX (16 bits, signed) of the exact
+; digits, or '0' when FIX is outside 0..DLEN-1 (16 bits: DLH).
+;   in    FIX, DLEN, DLH
+;==========================================================
+put_dig
+        lda     FIX+1
+        bmi     @zero
+        cmp     DLH
+        bcc     @in
+        bne     @zero
+        lda     FIX
+        cmp     DLEN
+        bcs     @zero
+@in     ldx     FIX
+        ldy     FIX+1
+        jsr     getdig
+        jmp     put_ch
+@zero   lda     #'0'
+        jmp     put_ch
+
+;==========================================================
+; put_exp -- the exponent FXX as e+XX / E-XXX (at least two
+; digits); the letter follows FUP.  Every character goes through
+; put_ch, so a text that ends exactly at cap fits.
+;   in    FXX (16 bits, signed), FUP
+;   uses  NR, utoa_digs
+;==========================================================
+put_exp
+        lda     #'e'
+        ldy     FUP
+        beq     @letter
+        lda     #'E'
+@letter jsr     put_ch
+        lda     FXX+1
+        bpl     @plus
+        sec                         ; |FXX| into NR
+        lda     #0
+        sbc     FXX
+        sta     NR0
+        lda     #0
+        sbc     FXX+1
+        sta     NR1
+        lda     #'-'
+        bra     @sign
+@plus   lda     FXX
+        sta     NR0
+        lda     FXX+1
+        sta     NR1
+        lda     #'+'
+@sign   jsr     put_ch
+        stz     NR2
+        stz     NR3
+        lda     NR1                 ; below 10: a leading zero
+        bne     @count
+        lda     NR0
+        cmp     #10
+        bcs     @count
+        lda     #'0'
+        jsr     put_ch
+@count  jsr     utoa_digs           ; digits, each checked
+        ldx     #0
+@emit   lda     DIGS,x
+        jsr     put_ch
+        inx
+        cpx     FDN
+        bcc     @emit
+        rts
+
+;==========================================================
+; utoa -- the unsigned 32-bit value in NR as decimal ASCII at
+; (WP), advancing WP.  Double-dabble in NT; leading zero bits
+; are skipped, so a small number is cheap.  It does NOT check
+; LIM: callers point WP at DIGS (utoa_digs).
+;   in    NR
+;   out   WP advanced
+;   uses  NR NT NSG NCT NSA
+;==========================================================
+utoa
+        lda     #0
+        sta     NT0                 ; the BCD accumulator
+        sta     NT1
+        sta     NT2
+        sta     NT3
+        sta     NT4
+        sta     NSG                 ; no significant bit yet
+        ldy     #32
+@bit    asl     NR0                 ; next bit into carry
+        rol     NR1
+        rol     NR2
+        rol     NR3
+        bcs     @add
+        lda     NSG
+        beq     @next               ; still in the leading zeros
+        clc
+@add    php
+        lda     #1
+        sta     NSG
+        ldx     #4
+@adj    lda     NT0,x               ; a BCD digit >= 5: add 3
+        and     #$0F
+        cmp     #5
+        bcc     @hi
+        lda     NT0,x
+        clc
+        adc     #3
+        sta     NT0,x
+@hi     lda     NT0,x
+        cmp     #$50
+        bcc     @nxt
+        clc
+        adc     #$30
+        sta     NT0,x
+@nxt    dex
+        bpl     @adj
+        plp
+        rol     NT0                 ; shift the new bit in
+        rol     NT1
+        rol     NT2
+        rol     NT3
+        rol     NT4
+@next   dey
+        bne     @bit
+        lda     NSG
+        bne     @emit
+        lda     #'0'                ; the value was zero
+        sta     (WP)
+        inc     WP
+        bne     @zdone
+        inc     WP+1
+@zdone  rts
+@emit   ldy     #0                  ; BCD to ASCII, skip 0s
+        sty     NCT                 ; the leading zero digits
+        ldx     #4
+@digit  lda     NT0,x
+        lsr
+        lsr
+        lsr
+        lsr
+        sta     NSA
+        ora     NCT
+        beq     @low
+        lda     #1
+        sta     NCT
+        lda     NSA
+        ora     #'0'
+        sta     (WP),y
+        iny
+@low    lda     NT0,x
+        and     #$0F
+        sta     NSA
+        ora     NCT
+        beq     @more
+        lda     #1
+        sta     NCT
+        lda     NSA
+        ora     #'0'
+        sta     (WP),y
+        iny
+@more   dex
+        bpl     @digit
+        tya
+        clc
+        adc     WP
+        sta     WP
+        bcc     @end
+        inc     WP+1
+@end    rts
+
+;==========================================================
+; neg32 -- NR = -NR (32 bits).
+;==========================================================
+neg32
+        sec
+        lda     #0
+        sbc     NR0
+        sta     NR0
+        lda     #0
+        sbc     NR1
+        sta     NR1
+        lda     #0
+        sbc     NR2
+        sta     NR2
+        lda     #0
+        sbc     NR3
+        sta     NR3
+        rts
+
+;==========================================================
+; utoa_digs -- the unsigned value in NR as decimal digits in
+; DIGS.
+;   in    NR
+;   out   DIGS, FDN digits (WP is as it was)
+;==========================================================
+utoa_digs
+        lda     WP
+        sta     FWPS
+        lda     WP+1
+        sta     FWPS+1
+        lda     #<DIGS
+        sta     WP
+        lda     #>DIGS
+        sta     WP+1
+        jsr     utoa
+        lda     WP
+        sec
+        sbc     #<DIGS
+        sta     FDN
+        lda     FWPS
+        sta     WP
+        lda     FWPS+1
+        sta     WP+1
+        rts
+
+;==========================================================
+; put_digs -- append FCN digits of the decimal record, starting
+; at index FIX (an index outside the record is a '0').
+;   in    FCN FIX
+;==========================================================
+put_digs
+@loop   lda     FCN
+        ora     FCN+1
+        beq     @done
+        jsr     put_dig
+        inc     FIX
+        bne     @left
+        inc     FIX+1
+@left   lda     FCN
+        bne     @dec
+        dec     FCN+1
+@dec    dec     FCN
+        bra     @loop
+@done   rts
+
+;==========================================================
+; put_ints -- the integer part of a fixed-style number: the FPT
+; digits from index 0, or a single '0' when FPT <= 0.
+;   in    FPT
+;==========================================================
+put_ints
+        lda     FPT+1
+        bmi     @zero
+        ora     FPT
+        beq     @zero
+        lda     FPT
+        sta     FCN
+        lda     FPT+1
+        sta     FCN+1
+        stz     FIX
+        stz     FIX+1
+        bra     put_digs
+@zero   lda     #'0'
+        jmp     put_ch
+
+;==========================================================
+; put_frac -- '.' and the FNF digits that follow index FPT of
+; the record; nothing when FNF is zero or negative and '#' is
+; off.
+;   in    FNF FPT FFL
+;==========================================================
+put_frac
+        lda     FNF+1
+        bmi     @done
+        ora     FNF
+        bne     @point
+        lda     FFL
+        and     #F_ALT
+        beq     @done
+@point  lda     #'.'
+        jsr     put_ch
+        lda     FNF
+        sta     FCN
+        lda     FNF+1
+        sta     FCN+1
+        lda     FPT
+        sta     FIX
+        lda     FPT+1
+        sta     FIX+1
+        bra     put_digs
+@done   rts
+
+;==========================================================
+; fmt_f -- %f's body: the integer digits, '.' and FPR fraction
+; digits ('.' alone with '#' and no fraction).
+;   in    the decimal record (fixed style, FPR fraction digits)
+;==========================================================
+fmt_f
+        jsr     getdig0
+        cmp     #'0'
+        bne     @nonzero
+        lda     #1                  ; zero: one integer digit
+        sta     FPT
+        stz     FPT+1
+        bra     @ints
+@nonzero
+        clc                         ; integers: DLEN + DEXP
+        lda     DLEN
+        adc     DEXP
+        sta     FPT
+        lda     DLH
+        adc     DEXP+1
+        sta     FPT+1
+@ints   jsr     put_ints
+        lda     FPR
+        sta     FNF
+        lda     FPR+1
+        sta     FNF+1
+        jmp     put_frac
+
+;==========================================================
+; fmt_e -- %e's body: d.ddd then the exponent.
+;   in    the decimal record (float style, FPR+1 digits), FPR
+;==========================================================
+fmt_e
+        jsr     getdig0
+        jsr     put_ch
+        lda     #1                  ; fraction starts at 1
+        sta     FPT
+        stz     FPT+1
+        lda     FPR
+        sta     FNF
+        lda     FPR+1
+        sta     FNF+1
+        jsr     put_frac
+        stz     FXX                 ; exponent = DLEN + DEXP - 1
+        stz     FXX+1               ; (0 for a zero value)
+        jsr     getdig0
+        cmp     #'0'
+        beq     @put
+        clc
+        lda     DLEN
+        adc     DEXP
+        sta     FXX
+        lda     DLH
+        adc     DEXP+1
+        sta     FXX+1
+        lda     FXX
+        bne     @dec
+        dec     FXX+1
+@dec    dec     FXX
+@put    jmp     put_exp
+
+;==========================================================
+; fmt_g -- %g: strip trailing zeros (not with '#'), then pick
+; the style by the decimal exponent FXX against the precision
+; FPP: fixed for -4 <= FXX < FPP, else exponent style.
+;   in    the decimal record (float style, FPP digits), FPP, FFL
+;==========================================================
+fmt_g
+        lda     FFL
+        and     #F_ALT
+        bne     @exponent
+@strip  lda     DLH                 ; drop a trailing '0' digit
+        bne     @more
+        lda     DLEN
+        cmp     #2
+        bcc     @exponent
+@more   sec                         ; the last digit
+        lda     DLEN
+        sbc     #1
+        tax
+        lda     DLH
+        sbc     #0
+        tay
+        jsr     getdig
+        cmp     #'0'
+        bne     @exponent
+        lda     DLEN
+        bne     @l1
+        dec     DLH
+@l1     dec     DLEN
+        inc     DEXP
+        bne     @strip
+        inc     DEXP+1
+        bra     @strip
+@exponent
+        stz     FXX                 ; FXX = DLEN + DEXP - 1
+        stz     FXX+1
+        jsr     getdig0
+        cmp     #'0'
+        beq     @choose
+        clc
+        lda     DLEN
+        adc     DEXP
+        sta     FXX
+        lda     DLH
+        adc     DEXP+1
+        sta     FXX+1
+        lda     FXX
+        bne     @dec
+        dec     FXX+1
+@dec    dec     FXX
+@choose lda     FXX                 ; FXX < -4: exponent style
+        cmp     #$FC
+        lda     FXX+1
+        sbc     #$FF
+        bvc     @a
+        eor     #$80
+@a      bmi     @expstyle
+        lda     FXX                 ; FXX >= FPP: exponent style
+        cmp     FPP
+        lda     FXX+1
+        sbc     FPP+1
+        bvc     @b
+        eor     #$80
+@b      bpl     @expstyle
+        jmp     fmt_gf
+@expstyle
+        jmp     fmt_gx
+
+;==========================================================
+; fmt_gx -- %g in exponent style (with '#': padded to FPP
+; digits).
+;==========================================================
+fmt_gx
+        jsr     getdig0
+        jsr     put_ch
+        lda     #1                  ; fraction starts at 1
+        sta     FPT
+        stz     FPT+1
+        sec                         ; DLEN-1 digits follow
+        lda     DLEN
+        sbc     #1
+        sta     FNF
+        lda     DLH
+        sbc     #0
+        sta     FNF+1
+        jsr     put_frac
+        lda     FFL                 ; '#': zeros up to FPP
+        and     #F_ALT
+        beq     @expo
+        sec
+        lda     FPP
+        sbc     DLEN
+        sta     FCN
+        lda     FPP+1
+        sbc     DLH
+        sta     FCN+1
+        bmi     @expo
+        lda     #'0'
+        jsr     put_n
+@expo   jmp     put_exp
+
+;==========================================================
+; fmt_gf -- %g in fixed style: FXX+1 integer digits, then the
+; fraction (FPP-FXX-1 digits with '#', else only what the value
+; has).
+;==========================================================
+fmt_gf
+        clc                         ; FPT = FXX + 1
+        lda     FXX
+        adc     #1
+        sta     FPT
+        lda     FXX+1
+        adc     #0
+        sta     FPT+1
+        jsr     put_ints            ; FXX < 0: a single 0
+        lda     FFL                 ; FNF = fraction digits
+        and     #F_ALT
+        beq     @natural
+        sec                         ; '#': FPP - FPT
+        lda     FPP
+        sbc     FPT
+        sta     FNF
+        lda     FPP+1
+        sbc     FPT+1
+        sta     FNF+1
+        jmp     put_frac
+@natural
+        sec                         ; the digits the record has
+        lda     DLEN
+        sbc     FPT
+        sta     FNF
+        lda     DLH
+        sbc     FPT+1
+        sta     FNF+1
+        bpl     @go
+        stz     FNF
+        stz     FNF+1
+@go     jmp     put_frac
+
+;==========================================================
+; fmt_int -- the integer body shared by %d %o %u %x: the sign,
+; the '0x' prefix, the precision's zeros, then the digits.  A
+; precision cancels the 0 flag; precision 0 with the value 0
+; prints no digit.
+;   in    DIGS FDN FNEG FPS FPR FFL
+;==========================================================
+fmt_int
+        jsr     put_sign
+        jsr     put_alt
+        lda     FPS
+        beq     @digits
+        lda     FFL                 ; a precision: no 0 flag
+        and     #$EF
+        sta     FFL
+        lda     FPR
+        ora     FPR+1
+        bne     @zeros
+        lda     FDN                 ; %.0d of 0 prints nothing
+        cmp     #1
+        bne     @zeros
+        lda     DIGS
+        cmp     #'0'
+        bne     @zeros
+        stz     FDN
+@zeros  sec                         ; FPR - FDN leading zeros
+        lda     FPR
+        sbc     FDN
+        sta     FCN
+        lda     FPR+1
+        sbc     #0
+        sta     FCN+1
+        bmi     @digits
+        lda     #'0'
+        jsr     put_n
+@digits lda     FDN
+        beq     @done
+        stz     FIX
+@loop   ldx     FIX
+        lda     DIGS,x
+        jsr     put_ch
+        inc     FIX
+        lda     FIX
+        cmp     FDN
+        bcc     @loop
+@done   rts
+
+;==========================================================
+; pad -- apply the field width to the text written since FOUT:
+; left-justify (-), zero-fill after the sign or prefix (0), or
+; space-fill on the left.  Refuses (FOVF) rather than write past
+; LIM; a field that ends exactly at LIM fits.
+;   in    FOUT WP FWD FFL FST     uses  FNF FCN SP PV T1 T2
+;==========================================================
+pad
+        lda     FOVF
+        bne     @done
+        sec                         ; FNF = text length so far
+        lda     WP
+        sbc     FOUT
+        sta     FNF
+        lda     WP+1
+        sbc     FOUT+1
+        sta     FNF+1
+        lda     FNF                 ; already wide enough?
+        cmp     FWD
+        lda     FNF+1
+        sbc     FWD+1
+        bcs     @done
+        sec                         ; FCN = fill count
+        lda     FWD
+        sbc     FNF
+        sta     FCN
+        lda     FWD+1
+        sbc     FNF+1
+        sta     FCN+1
+        clc                         ; it must end by LIM
+        lda     FOUT
+        adc     FWD
+        tay
+        lda     FOUT+1
+        adc     FWD+1
+        bcs     @refuse
+        cmp     LIM+1
+        bcc     @fits
+        bne     @refuse
+        cpy     LIM
+        bcc     @fits
+        beq     @fits
+@refuse inc     FOVF
+@done   rts
+@fits   lda     FFL
+        and     #F_MINUS
+        beq     @right
+        lda     #' '                ; left-justified: fill after
+        jmp     put_n
+@right  lda     FFL
+        and     #F_ZERO
+        beq     @spaces
+        ldy     FST                 ; zeros go after the sign
+        lda     #'0'
+        bra     @shift
+@spaces ldy     #0
+        lda     #' '
+@shift  sta     T1                  ; T1 = fill, T2 = sign bytes
+        sty     T2
+        sec                         ; FNF = bytes to move up
+        lda     FNF
+        sbc     T2
+        sta     FNF
+        bcs     @src
+        dec     FNF+1
+@src    sec                         ; SP = last byte written
+        lda     WP
+        sbc     #1
+        sta     SP
+        lda     WP+1
+        sbc     #0
+        sta     SP+1
+        clc                         ; PV = where it moves to
+        lda     SP
+        adc     FCN
+        sta     PV
+        lda     SP+1
+        adc     FCN+1
+        sta     PV+1
+@move   lda     FNF                 ; move the digits up
+        ora     FNF+1
+        beq     @fill
+        lda     (SP)
+        sta     (PV)
+        lda     SP
+        bne     @spd
+        dec     SP+1
+@spd    dec     SP
+        lda     PV
+        bne     @pvd
+        dec     PV+1
+@pvd    dec     PV
+        lda     FNF
+        bne     @fnd
+        dec     FNF+1
+@fnd    dec     FNF
+        bra     @move
+@fill   clc                         ; WP = just after the sign,
+        lda     WP                  ; SP = the final end
+        adc     FCN
+        sta     SP
+        lda     WP+1
+        adc     FCN+1
+        sta     SP+1
+        clc
+        lda     FOUT
+        adc     T2
+        sta     WP
+        lda     FOUT+1
+        adc     #0
+        sta     WP+1
+        lda     T1
+        jsr     put_n
+        lda     SP
+        sta     WP
+        lda     SP+1
+        sta     WP+1
+        rts
+
+;==========================================================
+; print -- printf of ONE number.
+;   in    PV = the cell, WP = out, LIM, FCV = the conversion
+;         letter, FFL = flags, FWD = width, FPR = precision (<
+;         0: none)
+;   out   the text at FOUT..WP; FOVF set if refused; FBAD set
+;         (and nothing written) if the conversion is not one of
+;         d i o u x X e E f F g G
+;==========================================================
+print
+        lda     WP
+        sta     FOUT
+        lda     WP+1
+        sta     FOUT+1
+        stz     FUP
+        stz     FOVF
+        stz     FBAD
+        ldx     #11                 ; is it a conversion we do?
+@find   lda     @convs,x
+        cmp     FCV
+        beq     @known
+        dex
+        bpl     @find
+        inc     FBAD                ; no: refuse, never guess
+        rts
+@convs  !text   "diouxXeEfFgG"
+@known  lda     FCV
+        cmp     #'A'                ; upper case: lower it
+        bcc     @conv
+        cmp     #'Z'+1
+        bcs     @conv
+        ora     #$20
+        inc     FUP
+@conv   cmp     #'i'                ; %i is %d
+        bne     @store
+        lda     #'d'
+@store  sta     FCV
+        lda     #1                  ; FPS: a precision given
+        ldy     FPR+1
+        bpl     @prec
+        lda     #0
+@prec   sta     FPS
+        stz     FNEG
+        lda     FCV
+        cmp     #'o'                ; o u x: unsigned
+        beq     @uns
+        cmp     #'u'
+        beq     @uns
+        cmp     #'x'
+        bne     @notu
+@uns    jmp     print_uns
+@notu   cmp     #'d'
+        bne     @real
+        ldy     #9                  ; %d of an int32 cell
+        lda     (PV),y
+        cmp     #$FF
+        bne     @other
+        dey
+        lda     (PV),y
+        cmp     #$FE
+        bne     @other
+        dey
+        lda     (PV),y
+        bne     @other
+        ldy     #3
+@load   lda     (PV),y
+        sta     NR0,y
+        dey
+        bpl     @load
+        lda     NR3
+        bpl     @digits
+        inc     FNEG                ; INT_MIN gives 2^31
+        jsr     neg32
+@digits jsr     utoa_digs
+        jsr     fmt_int
+        jmp     pad
+@other  jmp     print_dext          ; %d of an extended value
+@real   jsr     toext               ; e f g: through SANE
+        jmp     print_ext
+
+;==========================================================
+; classify -- the class of the extended value in XV.
+;   out   A and FSP: 0 finite, 1 infinity (or 2^1024 and up,
+;         which is not a double), 2 NaN
+;==========================================================
+classify
+        stz     FSP
+        lda     XV+9
+        and     #$7F
+        sta     T1                  ; T1:T2 = 15-bit exp
+        lda     XV+8
+        sta     T2
+        lda     T1
+        cmp     #$7F
+        bne     @finite
+        lda     T2
+        cmp     #$FF
+        bne     @finite
+        lda     XV+7                ; $7FFF: the fraction
+        and     #$7F                ; bits decide
+        ldx     #6
+@frac   ora     XV,x
+        dex
+        bpl     @frac
+        cmp     #0
+        bne     @nan
+        lda     #1
+        sta     FSP
+        rts
+@nan    lda     #2
+        sta     FSP
+        rts
+@finite lda     T1                  ; $43FF and up is
+        cmp     #$43                ; 2^1024: no double
+        bcc     @ok
+        bne     @huge
+        lda     T2
+        cmp     #$FF
+        bcc     @ok
+@huge   lda     #1
+        sta     FSP
+@ok     lda     FSP
+        rts
+
+;==========================================================
+; print_dext -- %d of an extended value: the C cast to int64
+; (saturating; NaN is 0), by the same magnitude path as %u.
+;==========================================================
+print_dext
+        jsr     get_mag
+        jsr     clamp_d
+        jsr     u_digits
+        jsr     fmt_int
+        jmp     pad
+
+;==========================================================
+; put_special -- an infinity or NaN (FSP), spelled as
+; /usr/bin/awk spells them: a NaN has no sign at all (no '-', no
+; '+' or ' '), an infinity takes '-', '+' or ' ', and the 0 flag
+; zero-fills neither.  Upper case follows FUP.
+;   in    XV FSP FFL FUP
+;==========================================================
+put_special
+        lda     XV+9                ; the sign bit
+        asl
+        lda     #0
+        rol
+        sta     FNEG
+        lda     FSP
+        cmp     #2
+        bne     @flags
+        stz     FNEG
+        lda     FFL                 ; NaN: no '+' and no space
+        and     #$F9
+        sta     FFL
+@flags  lda     FFL                 ; no zero fill for either
+        and     #$EF
+        sta     FFL
+        jsr     put_sign
+        ldx     #0
+        ldy     #3
+        lda     FSP
+        cmp     #1
+        beq     @go
+        ldx     #3
+        ldy     #6
+@go     sty     T1
+@loop   lda     @word,x
+        ldy     FUP
+        beq     @put
+        and     #$DF                ; INF / NAN
+@put    phx
+        jsr     put_ch
+        plx
+        inx
+        cpx     T1
+        bcc     @loop
+        rts
+@word   !text   "infnan"
+
+;==========================================================
+; print_ext -- %e %f %g of the extended value in XV: ask SANE
+; for the decimal record (or xb2d for more than its 28 digits),
+; then sign, body (fmt_f / fmt_e / fmt_g) and width.
+;==========================================================
+print_ext
+        jsr     classify
+        beq     @finite
+        jsr     put_special         ; spell inf / nan
+        jmp     pad
+@finite
+        lda     FPS                 ; no precision: 6
+        bne     @style
+        lda     #6
+        sta     FPR
+        stz     FPR+1
+@style  lda     FCV
+        cmp     #'f'
+        bne     @notf
+        lda     #1                  ; fixed: FNF = FPR
+        sta     BST
+        lda     FPR
+        sta     FNF
+        lda     FPR+1
+        sta     FNF+1
+        bra     @need
+@notf   stz     BST
+        lda     FCV
+        cmp     #'e'
+        bne     @isg
+        clc                         ; e: FPR+1 digits
+        lda     FPR
+        adc     #1
+        sta     FNF
+        lda     FPR+1
+        adc     #0
+        sta     FNF+1
+        bra     @need
+@isg    lda     FPR                 ; g: FPR digits, min 1
+        ora     FPR+1
+        bne     @gprec
+        lda     #1
+        sta     FPR
+@gprec  lda     FPR
+        sta     FPP
+        sta     FNF
+        lda     FPR+1
+        sta     FPP+1
+        sta     FNF+1
+@need   jsr     ex_fmt_call         ; the exact digits (segment E)
+@sign   lda     DSGN
+        sta     FNEG
+        jsr     put_sign
+        lda     FCV
+        cmp     #'f'
+        beq     @f
+        cmp     #'e'
+        beq     @e
+        jsr     fmt_g
+        bra     @pad
+@f      jsr     fmt_f
+        bra     @pad
+@e      jsr     fmt_e
+@pad    jmp     pad
+
+;==========================================================
+; sane_call -- call FP6502: push the SQN2/2 operand pointers of
+; SQ (the first operand first), then the opword SOP, JSR $E000.
+; An operand pointer may instead be a by-value word (FOSETENV).
+;==========================================================
+sane_call
+        ldx     #0
+@push   cpx     SQN2
+        beq     @op
+        lda     SQ+1,x
+        pha
+        lda     SQ,x
+        pha
+        inx
+        inx
+        bra     @push
+@op     lda     SOP+1
+        pha
+        lda     SOP
+        pha
+        jsr     SANE
+        rts
+
+;==========================================================
+; toext -- the cell at PV as an extended value in XV.  An
+; extended cell is copied; a tagged int32 goes through FOZ2X
+; from a comp (the value sign-extended to 64 bits).
+;==========================================================
+toext
+        ldy     #9
+        lda     (PV),y
+        cmp     #$FF
+        bne     @copy
+        dey
+        lda     (PV),y
+        cmp     #$FE
+        bne     @copy
+        dey
+        lda     (PV),y
+        bne     @copy
+        ldy     #3                  ; int32: the comp operand
+@int    lda     (PV),y
+        sta     ICO,y
+        dey
+        bpl     @int
+        lda     ICO+3               ; sign-extend into bytes 4-7
+        asl
+        lda     #0
+        bcc     @high
+        lda     #$FF
+@high   sta     ICO+4
+        sta     ICO+5
+        sta     ICO+6
+        sta     ICO+7
+        lda     #<ICO
+        sta     SQ
+        lda     #>ICO
+        sta     SQ+1
+        lda     #<XV
+        sta     SQ+2
+        lda     #>XV
+        sta     SQ+3
+        lda     #4
+        sta     SQN2
+        lda     #<FOZ2X
+        sta     SOP
+        lda     #>FFCOMP            ; source format: comp
+        sta     SOP+1
+        jmp     sane_call
+@copy   ldy     #9
+@xv     lda     (PV),y
+        sta     XV,y
+        dey
+        bpl     @xv
+        rts
+
+;==========================================================
+; trunc -- truncate XV toward zero in place.  FTINT is wrong at
+; double precision, so the low 63-e bits of the mantissa are
+; cleared by hand (e = the unbiased exponent).  |x| < 1 becomes
+; a signed zero; |x| >= 2^63 is already integral.
+;==========================================================
+trunc
+        lda     XV+9
+        and     #$7F
+        sta     T1                  ; T1:T2 = biased exp
+        lda     XV+8
+        sta     T2
+        lda     T1
+        cmp     #$40
+        bcc     @small
+        bne     @done
+        lda     T2
+        cmp     #$3E                ; 2^63 and up: integral
+        bcs     @done
+@small  lda     T1
+        cmp     #$3F
+        bcc     @zero
+        bne     @clear
+        lda     T2
+        cmp     #$FF                ; below $3FFF = 1: |x| < 1
+        bcc     @zero
+@clear  lda     #$3E                ; T3 = bits to clear
+        sec
+        sbc     T2
+        sta     T3
+        ldx     #0
+@bytes  lda     T3                  ; whole bytes first
+        cmp     #8
+        bcc     @bits
+        stz     XV,x
+        inx
+        sec
+        sbc     #8
+        sta     T3
+        bra     @bytes
+@bits   lda     T3
+        beq     @done
+        tay                         ; then T3 bits of byte X
+        lda     #$FF
+@shift  asl
+        dey
+        bne     @shift
+        and     XV,x
+        sta     XV,x
+@done   rts
+@zero   ldx     #7                  ; zero, the value's sign
+@clr    stz     XV,x
+        dex
+        bpl     @clr
+        stz     XV+8
+        lda     XV+9
+        and     #$80
+        sta     XV+9
+        rts
+
+;==========================================================
+; THE PARSER.  nparse runs p_scan (whitespace, sign, digits and
+; '.'), p_exp (an optional exponent) and p_final (the cell).
+;
+; The value is accumulated TWO ways at once: NR, an int32 that
+; stays valid while the text is a plain integer that fits, and
+; the decimal record at DDIG, the first 28 significant digits
+; with the decimal exponent PDX of their last digit.  A plain
+; integer becomes a tagged int32 cell with no SANE call at all;
+; anything else is FOD2B of the decimal record.
+;==========================================================
+
+;==========================================================
+; p_adv -- consume one input character: SP++, NL--.
+;==========================================================
+p_adv
+        inc     SP
+        bne     @len
+        inc     SP+1
+@len    lda     NL
+        bne     @dec
+        dec     NL+1
+@dec    dec     NL
+        rts
+
+;==========================================================
+; acc10 -- NR = NR * 10 + A.
+;   out   carry set when the result does not fit a signed 32-bit
+;         value (NR is then undefined)       uses  T1 NA NT
+;==========================================================
+acc10
+        sta     T1                  ; the digit
+        lda     NR0                 ; NT = NR
+        sta     NT0
+        lda     NR1
+        sta     NT1
+        lda     NR2
+        sta     NT2
+        lda     NR3
+        sta     NT3
+        asl     NT0                 ; NT = NR * 2
+        rol     NT1
+        rol     NT2
+        rol     NT3
+        bcs     @over
+        lda     NT0                 ; NA = NR * 2
+        sta     NA0
+        lda     NT1
+        sta     NA1
+        lda     NT2
+        sta     NA2
+        lda     NT3
+        sta     NA3
+        asl     NT0                 ; NT = NR * 4
+        rol     NT1
+        rol     NT2
+        rol     NT3
+        bcs     @over
+        asl     NT0                 ; NT = NR * 8
+        rol     NT1
+        rol     NT2
+        rol     NT3
+        bcs     @over
+        clc                         ; NR = NR*8 + NR*2
+        lda     NT0
+        adc     NA0
+        sta     NR0
+        lda     NT1
+        adc     NA1
+        sta     NR1
+        lda     NT2
+        adc     NA2
+        sta     NR2
+        lda     NT3
+        adc     NA3
+        sta     NR3
+        bcs     @over
+        clc                         ; + the digit
+        lda     NR0
+        adc     T1
+        sta     NR0
+        lda     NR1
+        adc     #0
+        sta     NR1
+        lda     NR2
+        adc     #0
+        sta     NR2
+        lda     NR3
+        adc     #0
+        sta     NR3
+        bcs     @over
+        bmi     @over               ; >= 2^31
+        clc
+        rts
+@over   sec
+        rts
+
+;==========================================================
+; p_scan -- leading white space, the sign, the digits and one
+; '.'.  Builds NR (while the text is a plain integer that fits),
+; the decimal record's digits (at most 28; leading zeros
+; skipped), PDX, and PNEG PSDOT PSAW PSTK.  Stops at the first
+; byte that is not part of a number.
+;   in    SP NL
+;   out   SP NL advanced
+;==========================================================
+p_scan
+        stz     PNEG
+        stz     PND
+        stz     PDX
+        stz     PDX+1
+        stz     PSDOT
+        stz     PSAW
+        stz     PHE
+        stz     PSTK
+        stz     PNX
+        stz     PST2
+        stz     NR0
+        stz     NR1
+        stz     NR2
+        stz     NR3
+        lda     #1
+        sta     PIK
+@space  lda     NL                  ; white space: ' ' and 9..13
+        ora     NL+1
+        beq     @sign
+        lda     (SP)
+        and     #$7F
+        cmp     #' '
+        beq     @skip
+        sec
+        sbc     #9
+        cmp     #5
+        bcs     @sign
+@skip   jsr     p_adv
+        bra     @space
+@sign   lda     NL
+        ora     NL+1
+        beq     @digits
+        lda     (SP)
+        and     #$7F
+        cmp     #'-'
+        bne     @plus
+        inc     PNEG
+        bra     @eat
+@plus   cmp     #'+'
+        bne     @digits
+@eat    jsr     p_adv
+@digits lda     NL
+        ora     NL+1
+        beq     @done
+        lda     (SP)
+        and     #$7F
+        cmp     #'.'
+        bne     @digit
+        lda     PSDOT               ; a 2nd '.' ends it
+        bne     @done
+        inc     PSDOT
+        bra     @next
+@digit  sec
+        sbc     #'0'
+        cmp     #10
+        bcs     @done
+        sta     PDG
+        lda     #1
+        sta     PSAW
+        jsr     p_digit
+@next   jsr     p_adv
+        bra     @digits
+@done   rts
+
+;==========================================================
+; p_digit -- take the digit PDG.  Into the int32 accumulator
+; while the text is still a plain integer that fits.  Into the
+; decimal record while fewer than 28 digits are kept (leading
+; zeros are not kept; after the point each digit moves PDX
+; down).  A digit past the 28th is dropped; if it is nonzero
+; PSTK remembers that the kept digits are a truncation, and an
+; integer digit scales PDX up.
+;==========================================================
+p_digit
+        lda     PIK
+        beq     @record
+        lda     PSDOT
+        bne     @record
+        lda     PDG
+        jsr     acc10
+        bcc     @record
+        stz     PIK                 ; no longer fits an int32
+@record lda     PDG
+        bne     @keep
+        lda     PND
+        bne     @keep
+        lda     PSDOT               ; leading 0: not kept
+        beq     @done               ; (after the '.' it
+        bra     @down               ; still moves PDX)
+@keep   lda     PND
+        cmp     #28
+        bcs     @drop
+        tax
+        lda     PDG
+        ora     #'0'
+        sta     DDIG,x
+        inc     PND
+        inc     PNX
+        lda     PSDOT
+        beq     @done
+@down   lda     PDX                 ; a fraction digit: PDX--
+        bne     @dec
+        dec     PDX+1
+@dec    dec     PDX
+        rts
+@drop   ldx     PNX                 ; keep it past the 28th
+        cpx     #250                ; too, for big_cmp: to 250
+        bcs     @over
+        lda     PDG
+        ora     #'0'
+        sta     DDIG,x
+        inc     PNX
+        bra     @flag
+@over   lda     PDG                 ; past the 250th: only a
+        beq     @scale              ; nonzero one is remembered
+        sta     PST2
+@flag   lda     PDG
+        beq     @scale
+        lda     #1                  ; (a flag, not a count: 256
+        sta     PSTK                ; digits must not wrap it)
+@scale  lda     PSDOT
+        bne     @done
+        inc     PDX                 ; integer digit dropped
+        bne     @done
+        inc     PDX+1
+@done   rts
+
+;==========================================================
+; p_exp -- an optional exponent [eE][+-]digits.  At least one
+; digit must follow or nothing is consumed.  The magnitude
+; saturates at 9999 (so 1e50000 is inf and 1e-50000 is 0, not a
+; 16-bit wrap).  PDX moves by the exponent.
+;   in    SP NL PSAW
+;   out   SP NL PDX PHE
+;==========================================================
+p_exp
+        lda     PSAW                ; no digit: no exponent
+        beq     @none
+        lda     NL
+        ora     NL+1
+        beq     @none
+        lda     (SP)
+        and     #$7F
+        ora     #$20
+        cmp     #'e'
+        beq     @try
+@none   rts
+@undo   lda     PV                  ; no exponent: un-eat 'e'
+        sta     SP
+        lda     PV+1
+        sta     SP+1
+        lda     EL
+        sta     NL
+        lda     EL+1
+        sta     NL+1
+        rts
+@try    lda     SP                  ; remember the 'e',
+        sta     PV                  ; in case no digit
+        lda     SP+1
+        sta     PV+1
+        lda     NL
+        sta     EL
+        lda     NL+1
+        sta     EL+1
+        jsr     p_adv
+        stz     PES
+        lda     NL
+        ora     NL+1
+        beq     @undo
+        lda     (SP)
+        and     #$7F
+        cmp     #'-'
+        bne     @plus
+        inc     PES
+        bra     @sign
+@plus   cmp     #'+'
+        bne     @first
+@sign   jsr     p_adv
+@first  lda     NL                  ; the first digit must exist
+        ora     NL+1
+        beq     @undo
+        lda     (SP)
+        and     #$7F
+        sec
+        sbc     #'0'
+        cmp     #10
+        bcs     @undo
+        stz     PEX
+        stz     PEX+1
+@loop   lda     NL
+        ora     NL+1
+        beq     @apply
+        lda     (SP)
+        and     #$7F
+        sec
+        sbc     #'0'
+        cmp     #10
+        bcs     @apply
+        sta     T1
+        lda     PEX+1               ; PEX >= 1000: saturate
+        cmp     #3
+        bcc     @times
+        bne     @sat
+        lda     PEX
+        cmp     #$E8
+        bcc     @times
+@sat    lda     #<9999
+        sta     PEX
+        lda     #>9999
+        sta     PEX+1
+        bra     @step
+@times  lda     PEX                 ; PEX = PEX * 10 + digit
+        sta     T2
+        lda     PEX+1
+        sta     T3
+        asl     PEX                 ; *2
+        rol     PEX+1
+        asl     PEX                 ; *4
+        rol     PEX+1
+        clc                         ; *5
+        lda     PEX
+        adc     T2
+        sta     PEX
+        lda     PEX+1
+        adc     T3
+        sta     PEX+1
+        asl     PEX                 ; *10
+        rol     PEX+1
+        clc
+        lda     PEX
+        adc     T1
+        sta     PEX
+        bcc     @step
+        inc     PEX+1
+@step   jsr     p_adv
+        bra     @loop
+@apply  lda     PES                 ; PDX += or -= PEX
+        bne     @minus
+        clc
+        lda     PDX
+        adc     PEX
+        sta     PDX
+        lda     PDX+1
+        adc     PEX+1
+        sta     PDX+1
+        bra     @took
+@minus  sec
+        lda     PDX
+        sbc     PEX
+        sta     PDX
+        lda     PDX+1
+        sbc     PEX+1
+        sta     PDX+1
+@took   inc     PHE
+        rts
+
+;==========================================================
+; p_final -- store the result in the cell at NPD and set CONS
+; (characters consumed).  A plain integer that fits is a tagged
+; int32 (except "-0", which must stay a negative zero);
+; everything else is the decimal record through FOD2B.
+;
+; STICKY DIGIT.  When nonzero digits were dropped past the 28th,
+; the kept digits D are a truncation: the true value is slightly
+; ABOVE D.  That only matters if D is exactly the midpoint
+; between two doubles (FOD2B rounds a midpoint to even, but the
+; true value is above it and must round up). p_mid answers
+; exactly whether D is such a midpoint, and only then is D's
+; 28th digit incremented (with carry).
+;==========================================================
+p_final
+        lda     PSAW
+        bne     @text
+        stz     NR0                 ; no digits: 0, none eaten
+        stz     NR1
+        stz     NR2
+        stz     NR3
+        stz     CONS
+        stz     CONS+1
+        bra     @store
+@text   sec                         ; CONS = SP - P0
+        lda     SP
+        sbc     P0
+        sta     CONS
+        lda     SP+1
+        sbc     P0+1
+        sta     CONS+1
+        lda     PIK
+        beq     @decimal
+        lda     PSDOT
+        ora     PHE
+        bne     @decimal
+        lda     PNEG                ; a plain integer
+        beq     @store
+        lda     PND                 ; "-0": a negative zero
+        beq     @decimal
+        jsr     neg32
+@store  ldy     #0                  ; a tagged int32 cell
+        lda     NR0
+        sta     (NPD),y
+        iny
+        lda     NR1
+        sta     (NPD),y
+        iny
+        lda     NR2
+        sta     (NPD),y
+        iny
+        lda     NR3
+        sta     (NPD),y
+        lda     #0
+        iny
+        sta     (NPD),y
+        iny
+        sta     (NPD),y
+        iny
+        sta     (NPD),y
+        iny
+        sta     (NPD),y
+        lda     #$FE
+        iny
+        sta     (NPD),y
+        lda     #$FF
+        iny
+        sta     (NPD),y
+        rts
+@decimal
+        lda     PND
+        bne     @digits
+        lda     #1                  ; all zeros: "0"
+        sta     DLEN
+        lda     #'0'
+        sta     DDIG
+        stz     PDX
+        stz     PDX+1
+        bra     @record
+        ; D (the kept digits, trimmed of trailing zeros) of 20
+        ; digits or more, or with digits dropped after it, may sit
+        ; next to a double midpoint, where FOD2B alone can misround
+        ; (its extended result is not exact past 19 digits or past
+        ; 10^27).  p_mid says whether it does; big_cmp decides.
+@digits lda     PSTK
+        bne     @near
+        lda     PND
+        cmp     #20
+        bcc     @strip
+@near
+        lda     PDX
+        sta     DEXP
+        lda     PDX+1
+        sta     DEXP+1
+        ldx     PND
+@vtrim  lda     DDIG-1,x
+        cmp     #'0'
+        bne     @vdone
+        dex
+        inc     DEXP
+        bne     @vtrim
+        inc     DEXP+1
+        bra     @vtrim
+@vdone  stx     DLEN
+        stz     DSGN
+        stz     DSGN+1
+        lda     PSTK
+        bne     @mid
+        cpx     #20
+        bcc     @strip
+@mid    jsr     p_mid
+        bcc     @strip
+        jsr     ex_cmp_call         ; D is a midpoint: compare
+        bcs     @strip              ; the whole literal with it
+        jmp     mkcell
+@strip  ldx     PND                 ; drop trailing zeros
+@trail  lda     DDIG-1,x
+        cmp     #'0'
+        bne     @len
+        dex
+        inc     PDX
+        bne     @trail
+        inc     PDX+1
+        bra     @trail
+@len    stx     DLEN
+@record lda     PNEG                ; the record for FOD2B
+        sta     DSGN
+        stz     DSGN+1
+        lda     PDX
+        sta     DEXP
+        lda     PDX+1
+        sta     DEXP+1
+        lda     #<DREC
+        sta     SQ
+        lda     #>DREC
+        sta     SQ+1
+        lda     NPD
+        sta     SQ+2
+        lda     NPD+1
+        sta     SQ+3
+        lda     #4
+        sta     SQN2
+        lda     #<FOD2B
+        sta     SOP
+        stz     SOP+1
+        jmp     sane_call
+
+;==========================================================
+; put_alt -- the '#' flag's 0x / 0X prefix for %x of a nonzero
+; value.  FST then counts it, so the 0 flag fills after it.
+;==========================================================
+put_alt
+        lda     FFL
+        and     #F_ALT
+        beq     @done
+        lda     FCV
+        cmp     #'x'
+        bne     @done
+        lda     DIGS
+        cmp     #'0'                ; zero has no prefix
+        beq     @done
+        lda     #'0'
+        jsr     put_ch
+        lda     #'x'
+        ldy     FUP
+        beq     @put
+        lda     #'X'
+@put    jsr     put_ch
+        lda     #2
+        sta     FST
+@done   rts
+
+;==========================================================
+; u_div -- UV = UV / T3 (a small base), shift-subtract one bit
+; at a time.
+;   out   A = the remainder
+;   uses  T2 UV
+;==========================================================
+u_div
+        stz     T2                  ; the remainder
+        ldy     #64
+@bit    asl     UV
+        rol     UV+1
+        rol     UV+2
+        rol     UV+3
+        rol     UV+4
+        rol     UV+5
+        rol     UV+6
+        rol     UV+7
+        rol     T2
+        lda     T2
+        cmp     T3
+        bcc     @next
+        sbc     T3
+        sta     T2
+        inc     UV                  ; the quotient bit
+@next   dey
+        bne     @bit
+        lda     T2
+        rts
+
+;==========================================================
+; get_mag -- the cell at PV as a magnitude: UV = |trunc(value)|
+; (uint64, little endian, saturating at 2^64-1) and FNEG = 1
+; when the value is negative and the magnitude is not zero.  A
+; NaN is 0; an infinity is 2^64-1 with its sign.
+;   uses  XV NR T1
+;==========================================================
+get_mag
+        ldx     #7                  ; UV = 0
+@clear  stz     UV,x
+        dex
+        bpl     @clear
+        stz     FNEG
+        ldy     #9                  ; a tagged int32?
+        lda     (PV),y
+        cmp     #$FF
+        bne     @ext
+        dey
+        lda     (PV),y
+        cmp     #$FE
+        bne     @ext
+        dey
+        lda     (PV),y
+        bne     @ext
+        ldy     #3                  ; int32: |value| to UV
+@load   lda     (PV),y
+        sta     NR0,y
+        dey
+        bpl     @load
+        lda     NR3
+        bpl     @store
+        inc     FNEG
+        jsr     neg32
+@store  ldy     #3
+@copy   lda     NR0,y
+        sta     UV,y
+        dey
+        bpl     @copy
+@done   rts
+@ext    jsr     toext
+        jsr     classify
+        beq     @finite
+        cmp     #2
+        beq     @done               ; NaN: 0, no sign
+        jsr     @sign               ; inf: sign, 2^64-1
+        bra     @ones
+@finite lda     XV+9
+        and     #$7F
+        sta     T1                  ; T1:XV+8 = biased exp
+        cmp     #$3F
+        bcc     @done               ; below $3FFF is |x| < 1: 0
+        bne     @range
+        lda     XV+8
+        cmp     #$FF
+        bcc     @done
+@range  lda     T1
+        cmp     #$40
+        bcc     @fits
+        bne     @huge
+        lda     XV+8
+        cmp     #$3F
+        bcc     @fits
+@huge   jsr     @sign               ; >= $403F: 2^64 and up
+@ones   ldx     #7
+        lda     #$FF
+@fill   sta     UV,x
+        dex
+        bpl     @fill
+        rts
+@fits   jsr     @sign
+        sec                         ; T1 = $403E - exponent:
+        lda     #$3E                ; the shift that makes the
+        sbc     XV+8                ; mantissa an integer
+        sta     T1
+        ldx     #7
+@mant   lda     XV,x
+        sta     UV,x
+        dex
+        bpl     @mant
+@bytes  lda     T1                  ; whole bytes first
+        cmp     #8
+        bcc     @bits
+        ldx     #0
+@down   lda     UV+1,x
+        sta     UV,x
+        inx
+        cpx     #7
+        bcc     @down
+        stz     UV+7
+        sec
+        lda     T1
+        sbc     #8
+        sta     T1
+        bra     @bytes
+@bits   lda     T1
+        beq     @done
+@bit    lsr     UV+7
+        ror     UV+6
+        ror     UV+5
+        ror     UV+4
+        ror     UV+3
+        ror     UV+2
+        ror     UV+1
+        ror     UV
+        dec     T1
+        bne     @bit
+        rts
+@sign   lda     XV+9                ; FNEG = the sign bit
+        asl
+        lda     #0
+        rol
+        sta     FNEG
+        rts
+
+;==========================================================
+; clamp_d -- UV (a magnitude) to the int64 range for the sign in
+; FNEG: 2^63-1 if positive, 2^63 if negative.
+;==========================================================
+clamp_d
+        lda     UV+7
+        bpl     @done               ; below 2^63: as it is
+        ldy     #$7F                ; positive: 7F FF .. FF
+        ldx     #$FF
+        lda     FNEG
+        beq     @set
+        ldy     #$80                ; negative: 80 00 .. 00
+        ldx     #0
+@set    sty     UV+7
+        stx     T1
+        ldx     #6
+@fill   lda     T1
+        sta     UV,x
+        dex
+        bpl     @fill
+@done   rts
+
+;==========================================================
+; the end of segment A: it must stay inside the card's $D000
+; bank.  Segment B follows in the file, padded so that it starts
+; on page 16 of the blob; numinit() copies pages 0-15 to $D000
+; and the rest to $F800.
+;==========================================================
+glue_end
+!if glue_end > $E000 { !error "segment A overflows $DFFF" }
+!fill $E000 - glue_end, 0
+
+;==========================================================
+; SEGMENT B, run at $F800 (the rest of the file): the cold
+; conversions.
+;==========================================================
+!pseudopc $F800 {
+
+;==========================================================
+; EXACT DIGITS PAST SANE'S 28.  A double is M * 2^s with M a
+; 64-bit integer, so its decimal expansion is finite and can be
+; had exactly: M's digits come from SANE (an integer below 2^64
+; converts exactly), then the digit string is multiplied by 2 (s
+; > 0) or by 5 (s < 0, with decimal exponent s) |s| times.
+; Rounding to the digits asked for is half-even on the exact
+; remainder.  The digit array WK holds 255 digits, least
+; significant first; a value whose exact expansion is longer
+; (below about 1e-82, above about 1e255) falls back to SANE's
+; 28.
+;==========================================================
+
+;==========================================================
+; print_uns -- %o %u %x %X of the cell at PV.  The value is the
+; C cast to uintmax_t as /usr/bin/awk does it (arm64): a
+; negative value, a NaN or minus infinity is 0, a value past
+; 2^64 or +infinity is 2^64-1, a fraction truncates.  '+' and '
+; ' mean nothing for an unsigned conversion.   '#': 0x / 0X
+; before a nonzero %x, a leading 0 for %o.
+;==========================================================
+print_uns
+        lda     FFL
+        and     #$F9
+        sta     FFL
+        jsr     get_mag
+        lda     FNEG                ; a negative value is 0
+        beq     @digits
+        stz     FNEG
+        ldx     #7
+@zero   stz     UV,x
+        dex
+        bpl     @zero
+@digits jsr     u_digits
+        lda     FCV                 ; %#o: the first digit
+        cmp     #'o'                ; must be a 0
+        bne     @go
+        lda     FFL
+        and     #F_ALT
+        beq     @go
+        lda     DIGS
+        cmp     #'0'
+        bne     @lead
+        lda     FPS                 ; zero: "%#.0o" is "0"
+        beq     @go
+        lda     FPR
+        ora     FPR+1
+        bne     @go
+        lda     #1
+        sta     FPR
+        bra     @go
+@lead   ldx     FDN                 ; prepend a '0'
+@slide  lda     DIGS-1,x
+        sta     DIGS,x
+        dex
+        bne     @slide
+        lda     #'0'
+        sta     DIGS
+        inc     FDN
+@go     jsr     fmt_int
+        jmp     pad
+
+;==========================================================
+; u_digits -- UV as digits of the base FCV chooses (o 8, x 16,
+; otherwise 10; A-F upper case when FUP) into DIGS, FDN of them,
+; most significant first.  A decimal value below 2^32 goes
+; through utoa; the rest by repeated long division (u_div): slow
+; (four thousand cycles a digit), small, and the same for every
+; base.
+;==========================================================
+u_digits
+        ldx     #10
+        lda     FCV
+        cmp     #'x'
+        bne     @notx
+        ldx     #16
+@notx   cmp     #'o'
+        bne     @base
+        ldx     #8
+@base   stx     T3
+        cpx     #10
+        bne     @slow
+        lda     UV+4                ; decimal below 2^32: utoa
+        ora     UV+5
+        ora     UV+6
+        ora     UV+7
+        bne     @slow
+        ldy     #3
+@nr     lda     UV,y
+        sta     NR0,y
+        dey
+        bpl     @nr
+        jmp     utoa_digs
+@slow   stz     FDN
+@next   jsr     u_div               ; UV /= base, A = rem
+        tax
+        lda     @alpha,x
+        cmp     #'a'
+        bcc     @store
+        ldy     FUP
+        beq     @store
+        and     #$DF
+@store  ldx     FDN
+        sta     DIGS,x
+        inc     FDN
+        lda     UV
+        ora     UV+1
+        ora     UV+2
+        ora     UV+3
+        ora     UV+4
+        ora     UV+5
+        ora     UV+6
+        ora     UV+7
+        bne     @next
+        ldx     #0                  ; they came out reversed
+        ldy     FDN
+        dey
+@swap   sty     T1
+        cpx     T1
+        bcs     @done
+        lda     DIGS,x
+        sta     T2
+        lda     DIGS,y
+        sta     DIGS,x
+        lda     T2
+        sta     DIGS,y
+        inx
+        dey
+        bra     @swap
+@done   rts
+@alpha  !text   "0123456789abcdef"
+
+;==========================================================
+; ex_fmt_call -- the exact digits of XV (see ex_fmt, segment
+; E).  Segment E lives in the OTHER $D000 bank, so the bank is
+; selected here, in common code, and the default restored.
+;   in    XV, BST, FNF       out   the store, DLEN/DLH, DEXP, DSGN
+;==========================================================
+ex_fmt_call
+        lda     $C083
+        lda     $C083
+        jsr     EX_ENT_FMT
+        lda     $C08B
+        lda     $C08B
+        rts
+
+;==========================================================
+; ex_cmp_call -- the literal against the midpoint in XV (see
+; ex_cmp).  The result, in A and the carry, survives the
+; bank switch.
+;==========================================================
+ex_cmp_call
+        lda     $C083
+        lda     $C083
+        jsr     EX_ENT_CMP
+        pha
+        php
+        lda     $C08B
+        lda     $C08B
+        plp
+        pla
+        rts
+
+;==========================================================
+; getdig0 / getdig -- digit X + 256*Y of the exact store (the
+; first digit for getdig0), as an ASCII character in A.
+;   uses  NPB, X, Y
+;==========================================================
+getdig0
+        ldx     #0
+        ldy     #0
+getdig
+        stx     NPB
+        sty     NPB+1
+        clc
+        lda     NPB
+        adc     #<(STORE+1)
+        sta     NPB
+        lda     NPB+1
+        adc     #>(STORE+1)
+        sta     NPB+1
+        lda     $C083
+        lda     $C083
+        lda     (NPB)
+        pha
+        lda     $C08B
+        lda     $C08B
+        pla
+        rts
+
+;==========================================================
+; p_mid -- is the literal's 28-digit D (DREC: positive, DLEN
+; trimmed digits, exponent DEXP) CLOSE ENOUGH to a double
+; midpoint that the literal it truncates must be compared
+; with it?
+;   out   carry set if so: XV = XSAVE = that midpoint M
+;         (extended), PG = g, the position of its half-ulp bit
+;
+; A midpoint is an odd multiple of half an ulp: with the
+; double's mantissa p bits wide (53, fewer in the subnormal
+; range) the lowest set bit of M's 64-bit mantissa is bit g =
+; 63 - p; in the normal range g = 10.  FOD2B converts D at
+; EXTENDED precision (the environment is double everywhere
+; else) and the mantissa m is tested with a WINDOW: m + 32,
+; its bits 6..g-1 zero and bit g set.  D is a truncation of
+; the literal L by less than one unit of its 28th digit, far
+; below an extended ulp, so outside the window no midpoint
+; lies near L and FOD2B's own rounding of D is right; inside
+; it M is the candidate and ex_cmp decides exactly.  (g runs
+; to 64: 2^-1075, half the smallest subnormal, is the
+; mantissa $8000.. at g = 63, or a carry out of m + 32.)
+;==========================================================
+p_mid
+        stz     SQ                  ; environment: extended
+        stz     SQ+1
+        lda     #2
+        sta     SQN2
+        lda     #<FOSETENV
+        sta     SOP
+        stz     SOP+1
+        jsr     sane_call
+        lda     #<DREC              ; D -> XV
+        sta     SQ
+        lda     #>DREC
+        sta     SQ+1
+        lda     #<XV
+        sta     SQ+2
+        lda     #>XV
+        sta     SQ+3
+        lda     #4
+        sta     SQN2
+        lda     #<FOD2B
+        sta     SOP
+        jsr     sane_call
+        lda     #$40                ; environment: double again
+        sta     SQ
+        stz     SQ+1
+        lda     #2
+        sta     SQN2
+        lda     #<FOSETENV
+        sta     SOP
+        jsr     sane_call
+        lda     XV+7                ; normalised
+        bmi     @norm
+@no     clc
+        rts
+@norm   lda     XV+9                ; the biased exponent
+        and     #$7F
+        sta     T2
+        lda     XV+8
+        sta     T1
+        lda     T2                  ; normal range ($3C01 up): g = 10
+        cmp     #$3C
+        bcc     @low
+        bne     @normal
+        lda     T1
+        beq     @low
+@normal lda     #10
+        sta     PG
+        bra     @t
+@low    sec                         ; subnormal: g = $3C0B - exponent
+        lda     #$0B
+        sbc     T1
+        sta     PG
+        lda     #$3C
+        sbc     T2
+        bne     @no
+        lda     PG
+        cmp     #65
+        bcs     @no
+@t      ldx     #7                  ; T = m + 32 in XSAVE[0..8]
+@cm     lda     XV,x
+        sta     XSAVE,x
+        dex
+        bpl     @cm
+        stz     XSAVE+8
+        clc
+        lda     XSAVE
+        adc     #32
+        sta     XSAVE
+        ldx     #1
+        ldy     #8
+@c      lda     XSAVE,x
+        adc     #0
+        sta     XSAVE,x
+        inx
+        dey
+        bne     @c
+        ldx     #0                  ; the lowest set bit of T at or
+        lda     XSAVE               ; above bit 6 must be bit g
+        and     #$C0
+        bne     @fb
+        ldx     #1
+@sc     lda     XSAVE,x
+        bne     @fb
+        inx
+        cpx     #9
+        bcc     @sc
+        bra     @no
+@fb     ldy     #0
+@tz     lsr
+        bcs     @tzd
+        iny
+        bra     @tz
+@nob    clc
+        rts
+@tzd    stx     T1                  ; p = 8 * byte + bit
+        asl     T1
+        asl     T1
+        asl     T1
+        tya
+        clc
+        adc     T1
+        cmp     PG
+        bne     @nob
+        lda     PG                  ; M = T with the bits below g cleared
+        lsr
+        lsr
+        lsr
+        sta     T2
+        ldx     #0
+@z      cpx     T2
+        bcs     @mk
+        stz     XSAVE,x
+        inx
+        bra     @z
+@mk     lda     PG
+        and     #7
+        tay
+        lda     #$FF
+@sm     cpy     #0
+        beq     @sd
+        asl
+        dey
+        bra     @sm
+@sd     ldx     T2
+        and     XSAVE,x
+        sta     XSAVE,x
+        lda     XSAVE+8             ; a carry out of the top: g was 64 and
+        beq     @nowrap             ; M is 2^64: mantissa 2^63, exponent + 1
+        ldx     #6
+        lda     #0
+@w      sta     XSAVE,x
+        dex
+        bpl     @w
+        lda     #$80
+        sta     XSAVE+7
+        lda     #63
+        sta     PG
+        clc
+        lda     XV+8
+        adc     #1
+        sta     XSAVE+8
+        lda     XV+9
+        adc     #0
+        sta     XSAVE+9
+        bra     @fin
+@nowrap lda     XV+8
+        sta     XSAVE+8
+        lda     XV+9
+        sta     XSAVE+9
+@fin    ldx     #9                  ; XV = M
+@cx     lda     XSAVE,x
+        sta     XV,x
+        dex
+        bpl     @cx
+        sec
+        rts
+
+;==========================================================
+; mkcell -- the cell for a literal that was compared with the
+; midpoint M (XSAVE, half-ulp bit PG): the double below M,
+; above it, or (equal) the even one of the two.  Down clears
+; bit g; up clears it and adds 2^(g+1) (a carry out of the
+; mantissa is 2^63 and one more on the exponent: the overflow
+; to 2^1024 reads as infinity downstream, and 2^-1075 rounds
+; up to the smallest subnormal or, on a tie, down to zero).
+;   in    A = 0 below, 1 equal, 2 above;  XSAVE, PG, PNEG, NPD
+;==========================================================
+mkcell
+        cmp     #1
+        bcc     @down
+        bne     @up
+        clc                         ; a tie: is bit g+1 set?
+        lda     PG
+        adc     #1
+        pha
+        lsr
+        lsr
+        lsr
+        tax
+        pla
+        and     #7
+        tay
+        cpx     #8
+        bcs     @down
+        lda     XSAVE,x
+@tb     cpy     #0
+        beq     @tbd
+        lsr
+        dey
+        bra     @tb
+@tbd    and     #1
+        beq     @down
+@up     jsr     mk_clrg
+        clc                         ; + 2^(g+1)
+        lda     PG
+        adc     #1
+        pha
+        lsr
+        lsr
+        lsr
+        tax
+        pla
+        and     #7
+        tay
+        cpx     #8
+        bcs     @ovf
+        lda     #1
+@sh     cpy     #0
+        beq     @go
+        asl
+        dey
+        bra     @sh
+@go     clc
+        adc     XSAVE,x
+        sta     XSAVE,x
+        bcc     @sign
+@ch     inx
+        cpx     #8
+        bcs     @ovf
+        inc     XSAVE,x
+        bne     @sign
+        bra     @ch
+@ovf    ldx     #6
+        lda     #0
+@oz     sta     XSAVE,x
+        dex
+        bpl     @oz
+        lda     #$80
+        sta     XSAVE+7
+        inc     XSAVE+8
+        bne     @sign
+        inc     XSAVE+9
+        bra     @sign
+@down   jsr     mk_clrg
+        ldx     #7                  ; a zero mantissa is a zero
+        lda     #0
+@z      ora     XSAVE,x
+        dex
+        bpl     @z
+        cmp     #0
+        bne     @sign
+        stz     XSAVE+8
+        stz     XSAVE+9
+@sign   lda     PNEG
+        beq     @store
+        lda     XSAVE+9
+        ora     #$80
+        sta     XSAVE+9
+@store  ldy     #9
+@copy   lda     XSAVE,y
+        sta     (NPD),y
+        dey
+        bpl     @copy
+        rts
+
+;==========================================================
+; mk_clrg -- clear bit g (PG) of the mantissa in XSAVE.
+;==========================================================
+mk_clrg
+        lda     PG
+        lsr
+        lsr
+        lsr
+        tax
+        lda     PG
+        and     #7
+        tay
+        lda     #1
+@s      cpy     #0
+        beq     @d
+        asl
+        dey
+        bra     @s
+@d      eor     #$FF
+        and     XSAVE,x
+        sta     XSAVE,x
+        rts
+
+glue_b_end
+!if glue_b_end > $FC00 { !error "segment B passes its 4 pages" }
+!fill $FC00 - glue_b_end, 0
+}
+
+;==========================================================
+; SEGMENT E, run at $D000 of the process's OTHER language
+; card bank ($C083; the glue's A segment is in the $C08B
+; bank, so the two never meet).  THE EXACT ENGINE: every
+; digit of a double, whatever its size, with no SANE call.
+;
+; ENTERED AND LEFT FROM COMMON CODE ONLY.  Code in $D000 can
+; not switch the bank it is running in, so ex_fmt_call and
+; ex_cmp_call (segment B, $F800+, visible from both banks)
+; select this bank, JSR the entry table below and select
+; the default again.  Nothing in this segment calls code in
+; segment A or the SANE engine; it reads and writes the
+; common cells (XV, BST, FNF, DSGN, DEXP, DLEN, DLH, DDIG,
+; PNX PND PDX PST2) and its own variables and arrays, which
+; are bank-2 memory (a recycled bank holds anything: every
+; cell is written before it is read).  A tick that lands
+; while this bank is selected is safe: the kernel saves and
+; restores the selection per process (K_LCBANK,
+; docs/LANGUAGE-CARD.md).
+;
+; THE METHOD (binary, no big decimal array):
+;   value = M * 2^s, M < 2^64 (trailing zero bits stripped
+;   while s < 0).
+;   s >= 0  M*2^s is an integer: M becomes BCD (double dabble,
+;           SED), is doubled s times in decimal mode, and
+;           goes to ASCII.  At most 309 digits.
+;   s < 0   the integer part M>>q is converted as above; the
+;           fraction is a binary numerator over 2^q', q' a
+;           multiple of 8: each digit is one multiply by 10
+;           of that numerator (a byte array of at most 136
+;           bytes), the digit being what overflows the top
+;           byte.  The expansion ends when the numerator is
+;           zero (at most q digits: 751 for 5e-324).
+;   Rounding is half-even on the exact remainder (the next
+;   digit and a sticky flag), in ASCII, with the carry.
+; The digits are ASCII in the store, most significant
+; first, from STORE+1.
+;==========================================================
+EX_ENT_FMT = $D000
+EX_ENT_CMP = $D003
+EXV     =   $D900           ; engine variables ($C083 side)
+EM0     =   EXV             ; 8: M, the mantissa
+EIP     =   EXV+8           ; 8: the integer part (dabble's shifter)
+ER0     =   EXV+16          ; 8: the low q bits of M
+ESX     =   EXV+24          ; 2: binary exponent (signed)
+EQQ     =   EXV+26          ; 2: q
+EEN     =   EXV+28          ; 2: digits in the store
+EFG     =   EXV+30          ; 2: fraction digits generated
+EGK     =   EXV+32          ; 2: digits asked
+EGS     =   EXV+34          ; 1: style (0 float, 1 fixed)
+ESTRT   =   EXV+35          ; 1: a nonzero digit has been stored
+EBLEN   =   EXV+36          ; 1: bytes of BCD
+ECNT    =   EXV+37          ; 1: loop counter
+EOVF    =   EXV+38          ; 1: index of the numerator's overflow byte
+ELL     =   EXV+39          ; 1: bytes of the numerator in use
+ECAR    =   EXV+40          ; 1: carry of the multiply
+ETL     =   EXV+41          ; 1
+ETH     =   EXV+42          ; 1
+ERK     =   EXV+43          ; 2: digits to keep (rnd_ascii)
+ESTY    =   EXV+45          ; 1: sticky
+ERD     =   EXV+46          ; 1: the rounding digit
+EDIF    =   EXV+47          ; 2: digits dropped
+EKSH    =   EXV+49          ; 1: left shift that aligns q to a byte
+EJC     =   EXV+50          ; 2: digit index (ex_cmp)
+ELD     =   EXV+52          ; 1: the literal's digit (ex_cmp)
+EDGT    =   EXV+53          ; 1: a digit
+ECM     =   EXV+54          ; 1: compare mode (ex_cmp): stop at the first digit that decides
+ECR     =   EXV+55          ; 1: its verdict: $FF none yet, 0 below, 1 equal, 2 above, 3 cannot tell
+EWJ     =   EXV+56          ; 2: next store digit to compare
+EBN     =   $DA00           ; numerator: 137 bytes at most
+EBCD    =   $DB00           ; BCD: 160 bytes at most
+STORE   =   $DC00           ; the digits: [1..1023]
+STP     =   NPA             ; zero-page pointers (free here)
+DPT     =   NPB
+
+!pseudopc $D000 {
+ex_ent
+        jmp     ex_fmt
+        jmp     ex_cmp
+
+;==========================================================
+; ex_fmt -- the exact digits of XV for the style BST and FNF
+; digits.  Float style keeps FNF significant digits, fixed
+; style FNF fraction digits, rounded half-even; a double has a
+; finite expansion, so digits asked past its end are zeros the
+; caller supplies.
+;   in    XV (finite, any sign), BST, FNF
+;   out   the store, DLEN/DLH digits, DEXP the exponent of the
+;         last digit, DSGN the sign; a zero is "0"
+;==========================================================
+ex_fmt
+        stz     ECM
+        lda     BST
+        sta     EGS
+        lda     FNF
+        sta     EGK
+        lda     FNF+1
+        sta     EGK+1
+        jsr     ex_gen
+        lda     EEN
+        sta     DLEN
+        lda     EEN+1
+        sta     DLH
+        rts
+
+;==========================================================
+; ex_gen -- the generator behind ex_fmt and ex_cmp.
+;   in    XV, EGS, EGK
+;   out   the store, EEN, DEXP, DSGN
+;==========================================================
+ex_gen
+        lda     XV+9                ; the sign
+        asl
+        lda     #0
+        rol
+        sta     DSGN
+        stz     DSGN+1
+        stz     DEXP
+        stz     DEXP+1
+        stz     EEN
+        stz     EEN+1
+        lda     #<(STORE+1)
+        sta     STP
+        lda     #>(STORE+1)
+        sta     STP+1
+        lda     XV+7
+        bne     @nz
+        lda     #'0'                ; zero
+        jmp     put_d
+@nz     ldx     #7                  ; M, s
+@cpm    lda     XV,x
+        sta     EM0,x
+        dex
+        bpl     @cpm
+        sec
+        lda     XV+8
+        sbc     #$3E
+        sta     ESX
+        lda     XV+9
+        and     #$7F
+        sbc     #$40
+        sta     ESX+1
+@strip  lda     ESX+1               ; s < 0: drop the trailing zero
+        bpl     @sdone              ; bits of M
+        lda     EM0
+        and     #1
+        bne     @sdone
+        lsr     EM0+7
+        ror     EM0+6
+        ror     EM0+5
+        ror     EM0+4
+        ror     EM0+3
+        ror     EM0+2
+        ror     EM0+1
+        ror     EM0
+        inc     ESX
+        bne     @strip
+        inc     ESX+1
+        bra     @strip
+@sdone  jsr     m_to_ip
+        lda     ESX+1
+        bmi     @caseb
+        jsr     bin2bcd             ; s >= 0: an integer
+@dbl    lda     ESX
+        ora     ESX+1
+        beq     @cvt
+        jsr     bcd_dbl
+        lda     ESX
+        bne     @d1
+        dec     ESX+1
+@d1     dec     ESX
+        bra     @dbl
+@cvt    jsr     bcd_ascii
+        lda     EGS
+        bne     @adone              ; fixed: all of it
+        jsr     en_vs_gk            ; float: EEN > EGK ?
+        bcs     @adone
+        lda     EGK
+        sta     ERK
+        lda     EGK+1
+        sta     ERK+1
+        stz     ESTY
+        jmp     rnd_ascii
+@adone  rts
+@caseb  sec                         ; q = -s
+        lda     #0
+        sbc     ESX
+        sta     EQQ
+        lda     #0
+        sbc     ESX+1
+        sta     EQQ+1
+        lda     EQQ+1
+        bne     @bigq
+        lda     EQQ
+        cmp     #64
+        bcs     @bigq
+        ldy     EQQ                 ; q < 64: IP = M >> q, R = the low q bits
+@shr    lsr     EIP+7
+        ror     EIP+6
+        ror     EIP+5
+        ror     EIP+4
+        ror     EIP+3
+        ror     EIP+2
+        ror     EIP+1
+        ror     EIP
+        dey
+        bne     @shr
+        jsr     mask_low
+        bra     @haveip
+@bigq   ldx     #7                  ; q >= 64: IP = 0, R = M
+@zip    stz     EIP,x
+        lda     EM0,x
+        sta     ER0,x
+        dex
+        bpl     @zip
+@haveip stz     ESTRT
+        lda     EIP
+        ora     EIP+1
+        ora     EIP+2
+        ora     EIP+3
+        ora     EIP+4
+        ora     EIP+5
+        ora     EIP+6
+        ora     EIP+7
+        beq     @noip
+        jsr     bin2bcd
+        jsr     bcd_ascii
+        lda     #1
+        sta     ESTRT
+        lda     ECM                 ; compare mode: the integer digits
+        beq     @noip               ; are the first digits to compare
+        lda     EEN
+        sta     NT0
+        lda     EEN+1
+        sta     NT1
+        jsr     cmp_tops
+        bcc     @t1
+        rts
+@t1     jsr     cmp_walk
+        bcc     @noip
+        rts
+@noip   lda     EGS
+        bne     @frac
+        jsr     en_vs_gk
+        bcs     @frac               ; EEN <= EGK: the fraction supplies more
+        lda     ER0                 ; EEN > EGK: round the integer digits;
+        ora     ER0+1               ; sticky = the fraction is not zero
+        ora     ER0+2
+        ora     ER0+3
+        ora     ER0+4
+        ora     ER0+5
+        ora     ER0+6
+        ora     ER0+7
+        beq     @s0
+        lda     #1
+@s0     sta     ESTY
+        lda     EGK
+        sta     ERK
+        lda     EGK+1
+        sta     ERK+1
+        jmp     rnd_ascii
+@frac   jsr     num_setup           ; the fraction's numerator
+        stz     EFG
+        stz     EFG+1
+@loop   lda     ELL
+        beq     @exact
+        lda     EGS
+        bne     @fx
+        lda     ESTRT               ; float: stop once EEN >= EGK
+        beq     @gen
+        lda     EEN
+        cmp     EGK
+        lda     EEN+1
+        sbc     EGK+1
+        bcs     @brk
+        bra     @gen
+@fx     lda     EFG                 ; fixed: stop once EFG >= EGK
+        cmp     EGK
+        lda     EFG+1
+        sbc     EGK+1
+        bcs     @brk
+@gen    jsr     mul10
+        inc     EFG
+        bne     @g1
+        inc     EFG+1
+@g1     cmp     #0
+        bne     @st
+        ldx     ESTRT               ; a zero before the first digit
+        beq     @loop               ; is counted, not stored
+@st     ldx     ESTRT               ; 0: this is the first digit
+        phx
+        ldx     #1
+        stx     ESTRT
+        ora     #'0'
+        jsr     put_d
+        plx
+        lda     ECM
+        beq     @loop
+        cpx     #0
+        bne     @walk
+        sec                         ; compare mode, first digit: its top
+        lda     #1                  ; position is 1 - EFG
+        sbc     EFG
+        sta     NT0
+        lda     #0
+        sbc     EFG+1
+        sta     NT1
+        jsr     cmp_tops
+        bcs     @cret
+@walk   jsr     cmp_walk
+        bcc     @loop
+@cret   rts
+@exact  sec                         ; DEXP = -EFG
+        lda     #0
+        sbc     EFG
+        sta     DEXP
+        lda     #0
+        sbc     EFG+1
+        sta     DEXP+1
+        lda     ECM
+        beq     @plain
+        jmp     cmp_end
+@plain  rts
+@brk    jsr     mul10               ; the rounding digit
+        sta     ERD
+        ldx     #0                  ; sticky: anything left of the fraction
+        lda     ELL
+        beq     @s1
+        inx
+@s1     stx     ESTY
+        lda     ESTRT
+        bne     @started
+        lda     ERD                 ; nothing stored yet: the value so far is 0
+        cmp     #6
+        bcs     @up0
+        cmp     #5
+        bne     @zero
+        lda     ESTY
+        beq     @zero
+@up0    sec                         ; it rounds up to one unit of the last place
+        lda     #0
+        sbc     EFG
+        sta     DEXP
+        lda     #0
+        sbc     EFG+1
+        sta     DEXP+1
+        lda     #'1'
+        jmp     put_d
+@zero   stz     DEXP
+        stz     DEXP+1
+        lda     #'0'
+        jmp     put_d
+@started
+        lda     EEN                 ; keep what is stored; the rounding
+        sta     ERK                 ; digit joins the string
+        lda     EEN+1
+        sta     ERK+1
+        lda     ERD
+        ora     #'0'
+        jsr     put_d
+        lda     EFG                 ; DEXP = -(EFG+1)
+        eor     #$FF
+        sta     DEXP
+        lda     EFG+1
+        eor     #$FF
+        sta     DEXP+1
+        jmp     rnd_ascii
+
+;==========================================================
+; en_vs_gk -- compare EEN with EGK.  Carry set: EEN <= EGK.
+;==========================================================
+en_vs_gk
+        lda     EGK
+        cmp     EEN
+        lda     EGK+1
+        sbc     EEN+1
+        rts
+
+;==========================================================
+; put_d -- append the ASCII digit in A to the store.
+;   uses  A only
+;==========================================================
+put_d
+        sta     (STP)
+        inc     STP
+        bne     @n
+        inc     STP+1
+@n      inc     EEN
+        bne     @e
+        inc     EEN+1
+@e      rts
+
+;==========================================================
+; m_to_ip -- IP = M.
+;==========================================================
+m_to_ip
+        ldx     #7
+@l      lda     EM0,x
+        sta     EIP,x
+        dex
+        bpl     @l
+        rts
+
+;==========================================================
+; mask_low -- R = the low q bits of M (q < 64).
+;==========================================================
+mask_low
+        lda     EQQ
+        sta     ECNT
+        ldx     #0
+@m      lda     ECNT
+        beq     @zero
+        cmp     #8
+        bcs     @full
+        tay                         ; partial byte: (1 << ECNT) - 1
+        lda     #1
+@sh     asl
+        dey
+        bne     @sh
+        sec
+        sbc     #1
+        and     EM0,x
+        sta     ER0,x
+        stz     ECNT
+        bra     @nx
+@full   lda     EM0,x
+        sta     ER0,x
+        sec
+        lda     ECNT
+        sbc     #8
+        sta     ECNT
+        bra     @nx
+@zero   stz     ER0,x
+@nx     inx
+        cpx     #8
+        bcc     @m
+        rts
+
+;==========================================================
+; bin2bcd -- the 64-bit value in EIP (destroyed, nonzero) as
+; BCD in EBCD, little endian, EBLEN bytes.  Double dabble in
+; decimal mode, from the first set bit.
+;==========================================================
+bin2bcd
+        stz     EBCD
+        lda     #1
+        sta     EBLEN
+        ldy     #64
+@bsk    lda     EIP+7               ; whole zero bytes first
+        bne     @bits
+        cpy     #8
+        bcc     @bits
+        ldx     #7
+@mv     lda     EIP-1,x
+        sta     EIP,x
+        dex
+        bne     @mv
+        stz     EIP
+        tya
+        sec
+        sbc     #8
+        tay
+        bra     @bsk
+@bits   lda     EIP+7               ; then bit by bit
+        bmi     @bit
+        asl     EIP
+        rol     EIP+1
+        rol     EIP+2
+        rol     EIP+3
+        rol     EIP+4
+        rol     EIP+5
+        rol     EIP+6
+        rol     EIP+7
+        dey
+        bne     @bits
+        rts
+@bit    asl     EIP                 ; carry = the top bit
+        rol     EIP+1
+        rol     EIP+2
+        rol     EIP+3
+        rol     EIP+4
+        rol     EIP+5
+        rol     EIP+6
+        rol     EIP+7
+        ldx     #0                  ; BCD = BCD * 2 + carry
+        lda     EBLEN
+        sta     ECNT
+        sed
+@d      lda     EBCD,x
+        adc     EBCD,x
+        sta     EBCD,x
+        inx
+        dec     ECNT
+        bne     @d
+        bcc     @nc
+        lda     #1
+        sta     EBCD,x
+        inc     EBLEN
+@nc     cld
+        dey
+        bne     @bit
+        rts
+
+;==========================================================
+; bcd_dbl -- EBCD = EBCD * 2.
+;==========================================================
+bcd_dbl
+        ldx     #0
+        lda     EBLEN
+        sta     ECNT
+        clc
+        sed
+@d      lda     EBCD,x
+        adc     EBCD,x
+        sta     EBCD,x
+        inx
+        dec     ECNT
+        bne     @d
+        bcc     @nc
+        lda     #1
+        sta     EBCD,x
+        inc     EBLEN
+@nc     cld
+        rts
+
+;==========================================================
+; bcd_ascii -- the BCD number as ASCII digits, most
+; significant first, appended to the store (no leading zero).
+;==========================================================
+bcd_ascii
+        ldx     EBLEN
+        dex
+        lda     EBCD,x
+        pha
+        lsr
+        lsr
+        lsr
+        lsr
+        beq     @lo
+        ora     #'0'
+        jsr     put_d
+@lo     pla
+        and     #$0F
+        ora     #'0'
+        jsr     put_d
+@next   dex
+        cpx     #$FF                ; (not BMI: X passes 127)
+        beq     @done
+        lda     EBCD,x
+        pha
+        lsr
+        lsr
+        lsr
+        lsr
+        ora     #'0'
+        jsr     put_d
+        pla
+        and     #$0F
+        ora     #'0'
+        jsr     put_d
+        bra     @next
+@done   rts
+
+;==========================================================
+; num_setup -- the fraction R / 2^q as a numerator over 2^q',
+; q' = q rounded up to a multiple of 8, in EBN: EOVF = q'/8,
+; ELL = bytes in use.
+;==========================================================
+num_setup
+        clc                         ; EOVF = (q + 7) >> 3
+        lda     EQQ
+        adc     #7
+        sta     ETL
+        lda     EQQ+1
+        adc     #0
+        sta     ETH
+        lsr     ETH
+        ror     ETL
+        lsr     ETH
+        ror     ETL
+        lsr     ETH
+        ror     ETL
+        lda     ETL
+        sta     EOVF
+        lda     EQQ                 ; EKSH = (-q) & 7
+        eor     #$FF
+        clc
+        adc     #1
+        and     #7
+        sta     EKSH
+        ldx     #8                  ; clear EBN[0..8]: the rest is
+        lda     #0                  ; written before it is read
+@z      sta     EBN,x               ; (mul10 extends one byte at a time)
+        dex
+        bpl     @z
+        ldx     #7
+@cp     lda     ER0,x
+        sta     EBN,x
+        dex
+        bpl     @cp
+        ldy     EKSH                ; align: R << k
+        beq     @len
+@shl    asl     EBN
+        rol     EBN+1
+        rol     EBN+2
+        rol     EBN+3
+        rol     EBN+4
+        rol     EBN+5
+        rol     EBN+6
+        rol     EBN+7
+        rol     EBN+8
+        dey
+        bne     @shl
+@len    ldx     #8                  ; ELL = highest nonzero byte + 1
+@f      lda     EBN,x
+        bne     @got
+        dex
+        bpl     @f
+        stz     ELL
+        rts
+@got    inx
+        stx     ELL
+        rts
+
+;==========================================================
+; mul10 -- the numerator times 10; the digit is what
+; overflows the top byte (EOVF-1).
+;   out   A = the digit; ELL kept exact
+;==========================================================
+mul10
+        ldx     #0
+        stz     ECAR
+@b      lda     EBN,x
+        sta     ETL
+        stz     ETH
+        asl     ETL                 ; b * 4
+        rol     ETH
+        asl     ETL
+        rol     ETH
+        clc                         ; b * 5
+        lda     ETL
+        adc     EBN,x
+        sta     ETL
+        lda     ETH
+        adc     #0
+        sta     ETH
+        asl     ETL                 ; b * 10
+        rol     ETH
+        clc                         ; + carry
+        lda     ETL
+        adc     ECAR
+        sta     EBN,x
+        lda     ETH
+        adc     #0
+        sta     ECAR
+        inx
+        cpx     ELL
+        bcc     @b
+        stz     EDGT
+        lda     ECAR
+        beq     @trim
+        ldx     ELL
+        cpx     EOVF
+        bcs     @dig                ; ELL == EOVF: the carry IS the digit
+        sta     EBN,x
+        inc     ELL
+        bra     @trim
+@dig    sta     EDGT
+@trim   ldx     ELL
+@t      beq     @td
+        lda     EBN-1,x
+        bne     @td
+        dex
+        bra     @t
+@td     stx     ELL
+        lda     EDGT
+        rts
+
+;==========================================================
+; rnd_ascii -- round the digit string in the store to ERK
+; digits, half-even: the digit at index ERK is the rounding
+; digit, anything nonzero after it (or ESTY) makes it above
+; a tie.  DEXP is the exponent of the last digit on entry;
+; it follows the truncation.  A carry out of the top digit
+; makes 1000..: float style keeps ERK digits and raises DEXP,
+; fixed style gains a zero.
+;   in    EEN > ERK, ERK, ESTY, DEXP
+;==========================================================
+rnd_ascii
+        clc                         ; DPT -> the rounding digit
+        lda     #<(STORE+1)
+        adc     ERK
+        sta     DPT
+        lda     #>(STORE+1)
+        adc     ERK+1
+        sta     DPT+1
+        lda     (DPT)
+        sta     ERD
+        sec                         ; EDIF = EEN - ERK
+        lda     EEN
+        sbc     ERK
+        sta     EDIF
+        lda     EEN+1
+        sbc     ERK+1
+        sta     EDIF+1
+        lda     EDIF                ; the digits after it: EDIF - 1
+        sta     EJC
+        lda     EDIF+1
+        sta     EJC+1
+        lda     EJC
+        bne     @e1
+        dec     EJC+1
+@e1     dec     EJC
+@scan   lda     EJC
+        ora     EJC+1
+        beq     @sd
+        inc     DPT
+        bne     @e2
+        inc     DPT+1
+@e2     lda     (DPT)
+        cmp     #'0'
+        beq     @e3
+        lda     #1
+        sta     ESTY
+@e3     lda     EJC
+        bne     @e4
+        dec     EJC+1
+@e4     dec     EJC
+        bra     @scan
+@sd     lda     ERD                 ; up?
+        cmp     #'6'
+        bcs     @up
+        cmp     #'5'
+        bne     @down
+        lda     ESTY
+        bne     @up
+        lda     ERK                 ; a tie: up if the last kept digit is odd
+        ora     ERK+1
+        beq     @down
+        clc
+        lda     #<STORE
+        adc     ERK
+        sta     DPT
+        lda     #>STORE
+        adc     ERK+1
+        sta     DPT+1
+        lda     (DPT)
+        and     #1
+        beq     @down
+@up     lda     #1
+        bra     @cut
+@down   lda     #0
+@cut    pha                         ; truncate: DEXP += EDIF, EEN = ERK
+        clc
+        lda     DEXP
+        adc     EDIF
+        sta     DEXP
+        lda     DEXP+1
+        adc     EDIF+1
+        sta     DEXP+1
+        lda     ERK
+        sta     EEN
+        lda     ERK+1
+        sta     EEN+1
+        pla
+        bne     @upgo
+        jmp     @fin                ; down: done (below)
+@upgo   lda     ERK                 ; up: add one at the last kept digit
+        ora     ERK+1
+        bne     @add
+        lda     #'1'                ; nothing kept: the result is one unit
+        sta     STORE+1
+        lda     #1
+        sta     EEN
+        stz     EEN+1
+        rts
+@add    clc
+        lda     #<STORE
+        adc     ERK
+        sta     DPT
+        lda     #>STORE
+        adc     ERK+1
+        sta     DPT+1
+        lda     ERK
+        sta     EJC
+        lda     ERK+1
+        sta     EJC+1
+@inc    lda     (DPT)
+        cmp     #'9'
+        bne     @bump
+        lda     #'0'
+        sta     (DPT)
+        lda     DPT                 ; one digit up
+        bne     @e5
+        dec     DPT+1
+@e5     dec     DPT
+        lda     EJC
+        bne     @e6
+        dec     EJC+1
+@e6     dec     EJC
+        lda     EJC
+        ora     EJC+1
+        bne     @inc
+        lda     #'1'                ; carried out of the top
+        sta     STORE+1
+        lda     EGS
+        bne     @fixed
+        inc     DEXP                ; float: ERK digits, one decade up
+        bne     @fin
+        inc     DEXP+1
+        bra     @fin
+@fixed  clc                         ; fixed: one more digit, a zero
+        lda     #<(STORE+1)
+        adc     EEN
+        sta     DPT
+        lda     #>(STORE+1)
+        adc     EEN+1
+        sta     DPT+1
+        lda     #'0'
+        sta     (DPT)
+        inc     EEN
+        bne     @fin
+        inc     EEN+1
+        bra     @fin
+@bump   clc
+        adc     #1
+        sta     (DPT)
+@fin    lda     EEN                 ; nothing left: a zero
+        ora     EEN+1
+        bne     @out
+        stz     DEXP
+        stz     DEXP+1
+        lda     #'0'
+        sta     STORE+1
+        lda     #1
+        sta     EEN
+@out    rts
+
+;==========================================================
+; ex_cmp -- the literal in DDIG (PNX digits, the first at
+; decimal position PDX+PND-1, PST2 for nonzero digits past the
+; 250th) against the exact expansion of the midpoint in XV.
+;   out   carry clear, A = 0 the literal is below, 1 equal, 2
+;         above;  carry set: past the 250 digits it keeps the
+;         literal cannot be told from the midpoint
+;==========================================================
+ex_cmp
+        stz     EGS
+        lda     #$FF
+        sta     EGK
+        sta     EGK+1
+        sta     ECR
+        lda     #1
+        sta     ECM
+        stz     EWJ
+        stz     EWJ+1
+        jsr     ex_gen              ; no rounding; a fraction stops
+        lda     ECR                 ; at the first digit that decides
+        cmp     #$FF
+        beq     @whole
+        cmp     #3
+        beq     @cant
+        clc
+        rts
+@cant   sec
+        rts
+@whole  clc                         ; an integer midpoint: all of it was
+        lda     DEXP                ; generated; NT = DEXP + EEN
+        adc     EEN
+        sta     NT0
+        lda     DEXP+1
+        adc     EEN+1
+        sta     NT1
+        jsr     cmp_tops
+        bcc     @same
+        lda     ECR
+        clc
+        rts
+@same   jsr     cmp_walk
+        bcs     @res
+        jsr     cmp_end
+@res    lda     ECR
+        cmp     #3
+        beq     @cant
+        clc
+        rts
+
+;==========================================================
+; cmp_tops -- the literal's top position against M's, NT =
+; one past M's top.  Carry set: they differ and ECR says how.
+;==========================================================
+cmp_tops
+        clc                         ; NA = PDX + PND: one past the literal's
+        lda     PDX
+        adc     PND
+        sta     NA0
+        lda     PDX+1
+        adc     #0
+        sta     NA1
+        lda     NA0
+        cmp     NT0
+        bne     @tops
+        lda     NA1
+        cmp     NT1
+        bne     @tops
+        clc
+        rts
+@tops   sec                         ; signed: literal - M
+        lda     NA0
+        sbc     NT0
+        lda     NA1
+        sbc     NT1
+        bvc     @sg
+        eor     #$80
+@sg     bmi     @low
+        lda     #2
+        bra     @set
+@low    lda     #0
+@set    sta     ECR
+        sec
+        rts
+
+;==========================================================
+; cmp_walk -- the store's digits from EWJ on against the
+; literal's.  Carry set: one decides (ECR) -- or, past the 250
+; digits the literal keeps with PST2 set, cannot be told (3).
+;==========================================================
+cmp_walk
+@w      lda     EWJ
+        cmp     EEN
+        lda     EWJ+1
+        sbc     EEN+1
+        bcs     @more               ; none left to compare
+        lda     EWJ+1
+        bne     @beyond
+        ldx     EWJ
+        cpx     PNX
+        bcs     @beyond
+        lda     DDIG,x
+        and     #$0F
+        bra     @ld
+@beyond lda     PST2
+        beq     @zero
+        lda     #3
+        sta     ECR
+        sec
+        rts
+@zero   lda     #0
+@ld     sta     ELD
+        clc
+        lda     #<(STORE+1)
+        adc     EWJ
+        sta     DPT
+        lda     #>(STORE+1)
+        adc     EWJ+1
+        sta     DPT+1
+        lda     (DPT)
+        and     #$0F
+        cmp     ELD
+        beq     @eq
+        bcs     @below              ; M's digit is larger: the literal is below
+        lda     #2
+        sta     ECR
+        sec
+        rts
+@below  lda     #0
+        sta     ECR
+        sec
+        rts
+@eq     inc     EWJ
+        bne     @w
+        inc     EWJ+1
+        bra     @w
+@more   clc
+        rts
+
+;==========================================================
+; cmp_end -- M is complete and every digit agreed: the literal
+; is above if it has more nonzero digits (or PST2), else equal.
+;==========================================================
+cmp_end
+        lda     EEN+1
+        bne     @t
+        ldx     EEN
+        cpx     PNX
+        bcs     @t
+@l      lda     DDIG,x
+        and     #$0F
+        bne     @above
+        inx
+        cpx     PNX
+        bcc     @l
+@t      lda     PST2
+        bne     @above
+        lda     #1
+        sta     ECR
+        rts
+@above  lda     #2
+        sta     ECR
+        rts
+
+ex_end
+!if ex_end > EXV { !error "engine hits its variables" }
+!align 255, 0
+}

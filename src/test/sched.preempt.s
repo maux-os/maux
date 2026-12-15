@@ -161,6 +161,7 @@ K_IRQ_HOOK       ds   2          ;filled by src/kernel/timer.s's
             put   ../kernel/entry.s
             put   ../kernel/entry2.s
             put   ../kernel/ffpage.s
+            put   ../kernel/ffstamp.s
             put   ../kernel/sched.s
             put   ../kernel/sched2.s
             put   ../kernel/procsig.s

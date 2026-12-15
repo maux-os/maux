@@ -1,0 +1,64 @@
+*---------------------------------------------------------------
+* awkre.equ -- the zero-page map awk's COPY of the liba regex
+* engine runs under (docs/AWK-NOTES.md sec 14).  The engine
+* source (src/liba/regex.s, regex2.s, regexbss.s) is the SAME
+* FILES the other tools link; only its equates move.  Stock
+* layout puts the RE_* cells at $90-$DA and PTR0-PTR2 at $E0,
+* all inside PLASMA's VM zero page (ESTK $A0-$DF, VMZP $E0 up),
+* so awk gives it a window PLVM leaves free: $34-$79, the same
+* bytes the number layer uses ($34-$5C) -- the two are never
+* live at once (the engine runs only inside one rematch()
+* call, the number layer only inside one num*() call, and
+* PLASMA code is between them).
+*
+*   $34  PTR0 (line start)  $36 PTR1 (pattern)  $38 PTR2 (text)
+*   $3A  RE_MSTART  $3C RE_MEND        (public match registers)
+*   $3E-$5F  the RE_REP window       (stock $B0-$D1, 34 bytes)
+*   $60-$72  the group window        (stock $90-$A2, 19 bytes)
+*   $73-$79  the interval window     (stock $D4-$DA,  7 bytes)
+*
+* regex.equ's own offsets are kept: every cell is stock + a
+* constant per window.
+*---------------------------------------------------------------
+PTR0        equ   $34
+PTR1        equ   $36
+PTR2        equ   $38
+RE_MSTART   equ   $3A
+RE_MEND     equ   $3C
+RE_REP      equ   $3E
+RE_RET      equ   $40
+RE_NEWREP   equ   $42
+RE_AKIND    equ   $44
+RE_ACHAR    equ   $45
+RE_ANEG     equ   $46
+RE_ACLS     equ   $47
+RE_ACLSEND  equ   $49
+RE_SCAN     equ   $4B
+RE_TESTCH   equ   $4D
+RE_CONTPAT  equ   $4E
+RE_TRYPTR   equ   $50
+RE_STARTTXT equ   $52
+RE_SCANPOS  equ   $54
+RE_MSCAN    equ   $56
+RE_TMP      equ   $58
+RE_TMP2     equ   $59
+RE_TMPPTR   equ   $5A
+RE_GNTARG   equ   $60
+RE_GNKIND   equ   $62
+RE_GNCNT    equ   $63
+RE_GSTOPPTR equ   $64
+RE_GSAVE    equ   $66
+RE_GS       equ   $67
+RE_GE       equ   $69
+RE_GCONT    equ   $6B
+RE_GNUM     equ   $6D
+RE_GCOUNT   equ   $6E
+RE_GSTART0  equ   $6F
+RE_GMARK    equ   $71
+RE_RMIN     equ   $73
+RE_RMAX     equ   $74
+RE_RINF     equ   $75
+RE_RCNT     equ   $76
+RE_GRMIN    equ   $77
+RE_GRMAX    equ   $78
+RE_GRINF    equ   $79

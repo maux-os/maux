@@ -17,7 +17,7 @@ import check_manifests as manifests
 ROOT = Path(__file__).resolve().parent.parent
 MAN = ROOT / 'docs/man'
 RENDER = ROOT / 'build/man'
-TOOLCHAIN = {'nas', 'ld', 'plasm'}
+TOOLCHAIN = {'nas', 'ld', 'awk', 'plasm'}
 
 
 def command_roster():
@@ -33,8 +33,10 @@ def license_notices():
     bsd = (MAN / 'BSD-LICENSE').read_text().split('\n\nEX AND TIP\n\n', 1)[1]
     ex, bsd = bsd.split('\n\nRESET\n\n', 1)
     reset, vi = bsd.split('\n\nVI\n\n', 1)
+    vi, mkfifo = vi.split('\n\nMKFIFO\n\n', 1)
     return {'Caldera': caldera, 'Berkeley ex/tip': ex,
-            'Berkeley reset': reset, 'Berkeley vi': vi}
+            'Berkeley reset': reset, 'Berkeley vi': vi,
+            'Berkeley mkfifo': mkfifo}
 
 
 def normalized(text):

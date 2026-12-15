@@ -94,15 +94,15 @@ R_ERR       equ $11F1
 * pre-fix kernel.
 * A test whose overflow case overflows into the test's own
 * fixtures cannot report on anything.
-V_PATH      equ $8000        ;"V", high-bit NUL liba string
-SPAWN_PARM  equ $8010
-WAIT_PARM   equ $8020
-ARGV_ARR    equ $8100        ;up to 128 pointers + NULL = 258B
-STRBUF      equ $8400        ;up to 1281B of packed strings, and
+V_PATH      equ $8400        ;"V", high-bit NUL liba string
+SPAWN_PARM  equ $8410
+WAIT_PARM   equ $8420
+ARGV_ARR    equ $8500        ;up to 128 pointers + NULL = 258B
+STRBUF      equ $8800        ;up to 1281B of packed strings, and
                              ;nothing of ours above it until
-                             ;$8900
+                             ;$8D00
 * -- The environment's own two buffers, deliberately a page
-* -- clear of STRBUF's own worst case ($8901) for the reason
+* -- clear of STRBUF's own worst case ($8D01) for the reason
 * -- the comment above records: an overflow case that overflows
 * -- into the test's own fixtures cannot report on anything.
 ENV_ARR     equ $9000        ;env pointers + NULL
@@ -177,12 +177,7 @@ PATCH_PAR_FRM
 
 STAMP_MAIN  lda   LCBANK2_RAM
             lda   LCBANK2_RAM
-            ldy   #0
-:cp         lda   FFP_SYSC_ENT,y
-            sta   $FF00,y
-            iny
-            bne   :cp
-            rts
+            jmp   FFP_FILL                 ;ffstamp.s (KSPACE3)
 
 NOIRQ       rts
 
@@ -637,7 +632,9 @@ SIMG_VFY_END
 * -- lets the next PUT overwrite -- see the commons,
 * -- learning:01M0EDXWRX43PTQNR2WC0JT07F. Keep merlin32
 * -- assembling FIRST so the loud failure always wins.
-            ds    $8000-*   ;60 (SYS_VCSTAT, lazy consoles --
+            ds    $8400-*   ;62 (FIFO-1 fix: 528 over $8000);
+                          ;61 (FIFO-1 step 1: 507 over $8000);
+                          ;60 (SYS_VCSTAT, lazy consoles --
                                   ;docs/COVER-OFF.md); 56
                                   ;(wake-preempt); 55 (sl5)
                                   ;54 (VT102 sl 2/3: DCH/IRM +

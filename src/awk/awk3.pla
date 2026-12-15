@@ -1,0 +1,418 @@
+//
+// awk3.pla -- the lexer: program text from argv or -f files, one character of
+// lookahead (sc), tokens in tok/tokv, token text in tbuf.
+//
+def eputn(n)#0
+    byte s[7]
+    word i
+
+    i = 6
+    repeat
+        s[i] = '0' + n % 10
+        n = n / 10
+        i--
+    until n == 0
+    s[i] = 6 - i
+    eput(@s + i)
+end
+def syntax(msg)#0
+    eput("awk: ")
+    eput(msg)
+    eput(" at source line ")
+    eputn(lineno)
+    eput("\n")
+    die(2)
+end
+def synerr()#0
+    syntax("syntax error")
+end
+def nofunc()#0
+    refuse("function")
+end
+// the next source chunk: sp/sn; sn = -1 at the very end
+def refill()#0
+    word n, p, q
+
+    while TRUE
+        if sref
+            n = fileio:read(sref, sbuf, 256)
+            if n
+                sp = sbuf
+                sn = n
+                return
+            fin
+            fileio:close(sref)
+            sref = 0
+        fin
+        if srcidx >= nsrc
+            sn = -1
+            return
+        fin
+        p = pv[srcidx]
+        if pk[srcidx]
+            q = argstr(p)
+            sref = openx(q, OPEN_RO)
+            if not sref
+                eput("awk: can't open file ")
+                eput(q)
+                eput("\n")
+                die(2)
+            fin
+            fre(q)
+        else
+            n = 0
+            while ^(p + n)
+                n++
+            loop
+            sp = p
+            sn = n
+        fin
+        srcidx++
+        if sn > 0
+            return
+        fin
+    loop
+end
+def nextch()#0
+    word c
+
+    if sn == 0
+        refill()
+    fin
+    if sn < 0
+        sc = -1
+        return
+    fin
+    c = ^sp & $7F
+    sp++
+    sn--
+    if c == 13
+        c = 10
+    fin
+    if c == 10
+        lineno++
+    fin
+    sc = c
+end
+def tadd(c)#0
+    if ^tbuf >= 255
+        syntax("token too long")
+    fin
+    ^tbuf = ^tbuf + 1
+    ^(tbuf + ^tbuf) = c
+end
+// the keyword/builtin table: len, chars, token, value
+def kwlook()#1
+    word p, i, n
+
+    p = @kwtab
+    while ^p
+        n = ^p
+        if n == ^tbuf
+            i = 1
+            while i <= n and ^(p + i) == ^(tbuf + i)
+                i++
+            loop
+            if i > n
+                tokv = ^(p + n + 2)
+                return ^(p + n + 1)
+            fin
+        fin
+        p = p + n + 3
+    loop
+    return 0
+end
+def lexstr()#0
+    word c, v, k
+
+    ^tbuf = 0
+    nextch()
+    while sc <> '"'
+        c = sc
+        if c < 0 or c == 10
+            syntax("non-terminated string")
+        fin
+        if c == '\\'
+            nextch()
+            c = sc
+            when c
+                is 'n'
+                    c = 10
+                    break
+                is 't'
+                    c = 9
+                    break
+                is 'r'
+                    c = 13
+                    break
+                is '\\'
+                    break
+                is '"'
+                    break
+                is '/'
+                    break
+                is 'a'
+                    c = 7
+                    break
+                is 'b'
+                    c = 8
+                    break
+                is 'f'
+                    c = 12
+                    break
+                is 'v'
+                    c = 11
+                    break
+                is 10
+                    nextch()
+                    continue
+                otherwise
+                    if c >= '0' and c <= '7'
+                        v = 0
+                        k = 0
+                        while k < 3 and sc >= '0' and sc <= '7'
+                            v = v * 8 + sc - '0'
+                            nextch()
+                            k++
+                        loop
+                        tadd(v & $7F)
+                        continue
+                    fin
+                    if c < 0
+                        syntax("non-terminated string")
+                    fin
+            wend
+        fin
+        tadd(c)
+        nextch()
+    loop
+    nextch()
+end
+// a numeric constant into tbuf; the cell is made by the caller
+def lexnum()#0
+    ^tbuf = 0
+    while isdig(sc)
+        tadd(sc)
+        nextch()
+    loop
+    if sc == '.'
+        tadd('.')
+        nextch()
+        while isdig(sc)
+            tadd(sc)
+            nextch()
+        loop
+    fin
+    if ^tbuf == 1 and ^(tbuf + 1) == '.'
+        synerr()
+    fin
+    if sc == 'e' or sc == 'E'
+        tadd('e')
+        nextch()
+        if sc == '+' or sc == '-'
+            tadd(sc)
+            nextch()
+        fin
+        if not isdig(sc)
+            syntax("bad number")
+        fin
+        while isdig(sc)
+            tadd(sc)
+            nextch()
+        loop
+    fin
+end
+def lex()#0
+    word c
+
+    while sc == ' ' or sc == 9 or sc == '\\' or sc == '#'
+        if sc == '#'
+            while sc >= 0 and sc <> 10
+                nextch()
+            loop
+        elsif sc == '\\'
+            nextch()
+            if sc == 10
+                nextch()
+            else
+                synerr()
+            fin
+        else
+            nextch()
+        fin
+    loop
+    c = sc
+    tokv = 0
+    if c < 0
+        tok = T_EOF
+        return
+    fin
+    if c == 10
+        nextch()
+        tok = T_NL
+        return
+    fin
+    if isdig(c) or c == '.'
+        lexnum()
+        tok = T_NUM
+        return
+    fin
+    if isalp(c)
+        ^tbuf = 0
+        while isalp(sc) or isdig(sc)
+            tadd(sc)
+            nextch()
+        loop
+        c = kwlook()
+        if c
+            tok = c
+        else
+            tok = T_NAME
+        fin
+        return
+    fin
+    if c == '"'
+        lexstr()
+        tok = T_STR
+        return
+    fin
+    nextch()
+    tok = c
+    when c
+        is '+'
+            if sc == '+'
+                nextch()
+                tok = T_INC
+            elsif sc == '='
+                nextch()
+                tok = T_ADDEQ
+            fin
+            break
+        is '-'
+            if sc == '-'
+                nextch()
+                tok = T_DEC
+            elsif sc == '='
+                nextch()
+                tok = T_SUBEQ
+            fin
+            break
+        is '*'
+            if sc == '*'
+                nextch()
+                tok = '^'
+                if sc == '='
+                    nextch()
+                    tok = T_POWEQ
+                fin
+            elsif sc == '='
+                nextch()
+                tok = T_MULEQ
+            fin
+            break
+        is '/'
+            if sc == '='
+                nextch()
+                tok = T_DIVEQ
+            fin
+            break
+        is '%'
+            if sc == '='
+                nextch()
+                tok = T_MODEQ
+            fin
+            break
+        is '^'
+            if sc == '='
+                nextch()
+                tok = T_POWEQ
+            fin
+            break
+        is '<'
+            if sc == '='
+                nextch()
+                tok = T_LE
+            fin
+            break
+        is '>'
+            if sc == '='
+                nextch()
+                tok = T_GE
+            elsif sc == '>'
+                nextch()
+                tok = T_APPEND
+            fin
+            break
+        is '='
+            if sc == '='
+                nextch()
+                tok = T_EQ
+            fin
+            break
+        is '!'
+            if sc == '='
+                nextch()
+                tok = T_NE
+            elsif sc == '~'
+                nextch()
+                tok = T_NOMATCH
+            fin
+            break
+        is '&'
+            if sc == '&'
+                nextch()
+                tok = T_AND
+            else
+                synerr()
+            fin
+            break
+        is '|'
+            if sc == '|'
+                nextch()
+                tok = T_OR
+            fin
+            break
+        is '{'
+        is '}'
+        is '('
+        is ')'
+        is '['
+        is ']'
+        is ';'
+        is ','
+        is '$'
+        is '?'
+        is ':'
+        is '~'
+            break
+        otherwise
+            synerr()
+    wend
+end
+// after the parser took a '/' (or '/=') in operand position as the start of a
+// regular expression: read to the closing '/', the source text into tbuf
+def lexre(eq)#0
+    word c
+
+    ^tbuf = 0
+    if eq
+        tadd('=')
+    fin
+    while sc <> '/'
+        c = sc
+        if c < 0 or c == 10
+            syntax("non-terminated regular expression")
+        fin
+        if c == '\\'
+            tadd(c)
+            nextch()
+            c = sc
+            if c < 0 or c == 10
+                syntax("non-terminated regular expression")
+            fin
+        fin
+        tadd(c)
+        nextch()
+    loop
+    nextch()
+end

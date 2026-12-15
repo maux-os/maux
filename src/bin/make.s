@@ -75,8 +75,9 @@
 *-- 20,480 (2026-09-13, the roster) -> 28,672 (2026-09-14, the
 *-- nas graph's per-piece rules) -> 24,576 (2026-09-18, macros:
 *-- the file shrank and the arena bought MK_DEPBUF with the
-*-- difference).
-MK_TXTSZ    equ   22528     ;makefile text held whole, RAW
+*-- difference) -> 23552 (2026-11-09, egrep: its native pieces
+*-- took the generated MAKEFILE to 22,615 B; +1,024 of bss).
+MK_TXTSZ    equ   23552     ;makefile text held whole, RAW
 *-- 224 -> 240 on 2026-09-13 (the as graph reached 225 rules) ->
 *-- 192 on 2026-09-18, a REDUCTION: two inference rules replace
 *-- the 512 assembly rules the nas graph used to spell out, so

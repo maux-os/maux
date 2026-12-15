@@ -35,6 +35,7 @@
 * gap -- see the note there.
 *---------------------------------------------------------------
 
+* -- SYS_BSTORE (kbstore.s) is 27 -- docs/KBANK.md.
 * -- SYS_SLPUNTIL (procfile3.s) is 26 -- docs/SLEEP-1.md.
 * -- SYS_DEVLIST (procfile4.s) is 24 -- docs/DEVFS.md, `/dev`'s
 * -- no-I/O device list. Appended after SYS_BYE rather than
@@ -92,6 +93,7 @@ K_DISP_LO
             dfb   <PRC_DEVLIST
             dfb   <PRC_VROOT
             dfb   <PRC_SLPUNTIL
+            dfb   <PRC_BSTORE
 K_DISP_HI
             dfb   >PRC_SPAWN
             dfb   >PRC_EXIT
@@ -119,3 +121,4 @@ K_DISP_HI
             dfb   >PRC_DEVLIST
             dfb   >PRC_VROOT
             dfb   >PRC_SLPUNTIL
+            dfb   >PRC_BSTORE

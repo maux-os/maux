@@ -479,8 +479,9 @@ PRC_SWP_CON  ds 1                        ;the sweep's console
 * change to the marking discipline belongs in BOTH routines" is
 * now one change. IN: A = the victim's pid, X = its wait status
 * ($80|signo). The victim goes ZOMBIE with WCHAN 0 and that
-* status; its fds and bank stay for the parent's reap, so this
-* is legal in tick context. Then the CRASH-SAFETY BACKSTOP
+* status; its FILE fds and bank stay for the parent's reap, but
+* its PIPE ends are released here (PRC_PIPE_REL), MLI-free, so
+* this is legal in tick context. Then the CRASH-SAFETY BACKSTOP
 * (stty seed, 2026-09-02): the victim's OWN console (its fd0,
 * if one) goes back to cooked+echo -- a raw-mode reader killed
 * here must not leave the glass wedged -- and its alt-screen,
@@ -499,7 +500,75 @@ PRC_DIE
             pha
             jsr   PRC_TMD_RST
             pla
+            jsr   PRC_PIPE_REL           ;A = pid in and out
             jmp   PRC_ALT_RST
+
+*---------------------------------------------------------------
+* PRC_PIPE_REL -- docs/FIFO-1.md 3.6 shape (a): a forced death
+* releases the victim's PIPE ends NOW, not at the parent's reap,
+* so a reader sees EOF and a writer gets ERR_PIPE even while the
+* parent never waits. IN: A = the dying pid, already ZOMBIE (its
+* shadow cleared, so its own wakes cannot match it). Each fd
+* that names a pipe OFT entry goes through PRC_DEC_OBJ (the
+* pipe arm makes no MLI call, so tick context is legal) and
+* its fd-table byte is zeroed, so the reap's PCLS_ONE_FD finds
+* 0 and decrements nothing twice. FILE fds stay for the reap.
+* CLOBBER CONTRACT: PRC_DEC_OBJ's wake runs SCH_WAKEUP, which
+* leaves K_PCB_PTR on ANOTHER process and BANKSEL 0, so the
+* victim's PCB pointer is re-derived before EVERY fd-table
+* access, the pid and index live in private cells, and P_OBJ
+* (the cell PRC_DEC_OBJ reads) is saved and restored. Ends in
+* PRC_SEL_CRBNK ($C073 = the interrupted bank,
+* learning:01M28001EKW3KDXM109P97AJHH). Returns A = the pid.
+* Clobbers X, Y, K_PCB_PTR, K_PCB_SCRATCH, K_CPY_*, K_SW_CHAN.
+*---------------------------------------------------------------
+PRC_PIPE_REL
+            sta   PRW_PID
+            lda   P_OBJ
+            pha
+            stz   PRW_FD
+:loop       lda   PRW_PID
+            jsr   PCB_PTR_FOR            ;re-derived every pass
+            stz   BANKSEL
+            clc
+            lda   #PCB_FDTABLE
+            adc   PRW_FD
+            ldx   #1
+            jsr   PCB_RD_FIELDS
+            ldx   K_PCB_SCRATCH
+            beq   :next                  ;closed
+            cpx   #FD_DEV_BASE
+            bcs   :next                  ;a device fd
+            lda   OFT_TYPE,x
+            cmp   #OFT_FIFO              ;FIFO-1: a node entry
+            beq   :rel                   ;goes too (clear)
+            cmp   #OFT_FILE
+            bcs   :next                  ;file: the reap's
+:rel        stx   P_OBJ
+            jsr   PRC_DEC_OBJ            ;a wake: PCB ptr stale
+            lda   PRW_PID
+            jsr   PCB_PTR_FOR
+            stz   BANKSEL
+            sta   RAMWRTAUX
+            clc
+            lda   #PCB_FDTABLE
+            adc   PRW_FD
+            tay
+            lda   #0
+            sta   (K_PCB_PTR),y
+            sta   RAMWRTMAIN
+:next       inc   PRW_FD
+            lda   PRW_FD
+            cmp   #8
+            bne   :loop
+            pla
+            sta   P_OBJ
+            jsr   PRC_SEL_CRBNK
+            lda   PRW_PID
+            rts
+
+PRW_PID     ds    1
+PRW_FD      ds    1
 
 *---------------------------------------------------------------
 * PRC_BRK_TRAP -- K_BRK_VEC's target in every image with a

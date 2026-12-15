@@ -1,14 +1,15 @@
 *---------------------------------------------------------------
 * ffpage.size.s -- task #3's byte-budget acceptance gate: proves
-* src/kernel/ffpage.s assembles to EXACTLY 256 bytes at its real
-* address.
+* src/kernel/ffpage.s assembles to the COMPACT 66-byte template
+* (60 stub + 6 vector bytes; KSPACE3) at its real address.
 *
 * `org $FF00`, `put`s ffpage.s in directly -- no kernel, no
 * dispatch table, nothing else. KRN_ENTRY/KRN_IRQ_ENTRY
 * are equ'd to a placeholder address (this file never runs; the
 * JMPs inside ffpage.s just need SOME resolvable target for
 * merlin32 to assemble against). `make check-syscall` asserts
-* `wc -c build/ffpage_size.bin` == 256.
+* build/ffpage_size.bin is 66 B and that the page synthesized
+* from it equals the golden 256-byte page (scripts/ffgolden.py).
 *
 * Does NOT `use inc/memmap.equ` -- see ffpage.s's header:
 * memmap.equ's `dum $FF00...dend` block defines bare

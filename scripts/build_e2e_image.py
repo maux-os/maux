@@ -70,7 +70,8 @@ TOOLS = ['sort', 'diff', 'tr', 'uniq', 'comm', 'wc', 'od', 'cmp', 'sum',
          'xargs', 'find', 'printf', 'basename', 'dirname', 'env',
          'uuencode', 'uudecode', 'cksum', 'paste', 'fold',
          'nl', 'expand', 'unexpand', 'cal', 'strings',
-         'nohup', 'tsort', 'pr', 'pathchk', 'split', 'csplit', 'join']
+         'nohup', 'tsort', 'pr', 'pathchk', 'split', 'csplit', 'join',
+         'egrep']
 #: timeout/realpath (eng-nohup-timeout-realpath) are NOT here, same
 #: as `man` above them: timeout has no host oracle on this Mac at
 #: all, and realpath's base directory is per-case (check_posixutil's

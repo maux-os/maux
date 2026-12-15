@@ -2,26 +2,42 @@
 # sweep_par.sh -- run a gate sweep with several gates in flight.
 #
 # The serial sweep (Makefile check-all-box / check-all-cross) is a
-# shell loop calling `make -s <gate>` one at a time: ~10 min on the
-# box for 85 gates, one emulator on one core at a time. Every gate
+# shell loop calling `make -s <gate>` one at a time: 3,871 s on the
+# box for 200 gates (2026-11-07), one emulator on one core at a time.
+# The parallel sweep of the same 200 gates is ~485 s of gates (J=6) after a
+# ~115 s pre-build (SWEEP-FAST; it was ~565 s and ~208 s). Every gate
 # spawns its own supervisor+emulator over a private pipe and steps in
 # CYCLES, not wall clock, so gates do not interfere through timing.
 # What DOES stop them running together, and how this driver copes:
 #   1. BUILDS. Two `make <gate>` calls racing to build one
 #      prerequisite image corrupt it -- so every image the requested
-#      gates depend on is built FIRST, serially, from make's own
+#      gates depend on is built FIRST (one -j$PREBUILD_J make, before
+#      any gate), from make's own
 #      database of prerequisites (NOT every *-image target: the parked
 #      self-host cluster's do not build standalone).
-#   2. play.po. The emulator's mount is WRITE-THROUGH (guest writes
-#      land in the file), which many gates and image builders RELY on
-#      to read results back -- so copy-on-write mounts are NOT the
-#      answer (tried: the ld image builder reads /SOURCE/RTLIB back
-#      from the image it just booted, and check-posixutil/textaudit
-#      read outputs off their own copies). The gates that boot the
-#      shared build/play.po directly (their prerequisite is
-#      play-image; 23 of 85) therefore run in ONE SERIAL LANE, in the
-#      serial sweep's own order; every other gate has a private image
-#      and runs in the parallel pool alongside that lane.
+#   2. play.po. RETIRED (SWEEP-PLAYSPLIT, docs/SWEEP-PLAYSPLIT.md).
+#      This note used to say the gates that boot the shared
+#      build/play.po write-through (23 of 85, then 86 of 184) had to run
+#      in ONE SERIAL LANE, and that lane WAS the sweep: 1,705 s of a
+#      1,705 s sweep, on a 16-core box. A read-only census of all 86
+#      (docs/SWEEP-PLAYSPLIT-NOTES.md) found the header's figure had been
+#      stale for a long time: only THREE gates (check-ramdis,
+#      check-play80n, check-vc) mounted the shared build/play.po
+#      write-through; of the 86, 39 mount it copy-on-write only, 28 copy
+#      it to a private mkdtemp and mount the copy (plus 2 that mix COW
+#      and a private copy), 9 copy to a fixed build/<gate>/ path that
+#      collides only with itself, 3 are host-only readers, and 2 mount
+#      another image write-through (3+39+28+2+9+3+2 = 86). The three now
+#      copy first. Copy-on-write is not the whole answer (the
+#      ld image builder reads /SOURCE/RTLIB back from the image it just
+#      booted, and check-posixutil/textaudit read outputs off their own
+#      copies -- those mounts stay write-through, on PRIVATE files).
+#      What replaces the lane is the FREEZE below (D1): play.po, full.po
+#      awk.po and the demo-*.po images are built once, hashed, and not rebuilt
+#      for the length of the sweep, and scripts/mcp_drive.py refuses a
+#      write-through mount of any of them. Every play-image gate is now
+#      an ordinary pool member (or sits in a gate-edge / SWEEP_GROUPS
+#      lane exactly as before).
 #   2a. BUILDING an image is not the same as BOOTING it, and the lane
 #      above only covers booting. play-image is PHONY (deliberately:
 #      a gate's write-through boot leaves its own files on the volume,
@@ -36,7 +52,9 @@
 #      touch play.po. Note what does NOT fix this: the `make -s image
 #      play-image $images` pre-build below is pointless against a phony
 #      target -- it has no up-to-date state to leave behind, so every
-#      later `make -s <gate>` builds it again. Making the lane
+#      later `make -s <gate>` builds it again (what DOES fix it for the
+#      length of a sweep is the freeze: the builder recipes become
+#      no-ops once the pre-build has run). Making the lane
 #      TRANSITIVE would pull ~44 gates into one serial lane and roughly
 #      double the sweep. The fix is in the BUILDER: it stages to a temp
 #      file under an exclusive lock and publishes by rename
@@ -93,11 +111,19 @@
 #      naming an image is the readable form of this hazard, and the
 #      lane partition below now WARNS when two lanes name one image;
 #      today exactly one pair does, and it is grouped here.
-#      The fourth group is check-nas-selfmake-image + check-nas-selfmake
-#      (KFIX4, 2026-10-17): the full gate boots the image the -image
-#      gate builds, and both rebuild it (the target is not a file), so
-#      the lane analysis refused to run the sweep with them apart
-#      ("nas-selfmake-image is rebuilt from 2 lanes at once").
+#      There WAS a group here, check-nas-selfmake-image +
+#      check-nas-selfmake (KFIX4, 2026-10-17): the full gate boots the
+#      image the -image gate builds, and both rebuilt it (the target is
+#      not a file), so the lane analysis refused to run the sweep with
+#      them apart ("nas-selfmake-image is rebuilt from 2 lanes at once").
+#      SWEEP-FAST F4 retired it: build/nas-selfmake.po is now FROZEN with
+#      the other base images (nas-selfmake-image is a FROZEN_OR no-op during
+#      a sweep), and check-nas-selfmake boots a PRIVATE real-file copy
+#      write-through and harvests from that copy
+#      (check_nas_librel.py, the shape of check_nas_grow_guest.py:43), so
+#      neither gate rebuilds or writes the shared image and the pair has
+#      no hazard left to serialise. That moved the sweep's floor from the
+#      pair (564 s) to the slowest other lane.
 #   4. GATES THAT DEPEND ON GATES. check-as lists check-ascore and
 #      check-ascore-warm as prerequisites, check-ld lists
 #      check-ascore-process: `make -s check-as` in the pool RE-RUNS
@@ -137,20 +163,125 @@ unset MAKEFLAGS MFLAGS MAKELEVEL
 # host oracle (vim, nulib2) must FAIL here, not SKIP green. The gates
 # decide, from this variable (scripts/hostoracle.py).
 export MAUX_SWEEP=1
+# SWEEP-PLAYSPLIT review 1, B1: the freeze is THIS driver's to declare,
+# after the pre-build. An inherited value (a stale `export` in the
+# caller's shell) would make the pre-build keep an old play.po, hash it
+# and call it fresh; clear both before anything is built.
+unset MAUX_SWEEP_FROZEN MAUX_FROZEN_IMAGES
 LOGDIR="${CHECKLOGDIR:-build/checklogs}"
 mkdir -p "$LOGDIR"
+SWEEP_SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
+export SWEEP_SCRIPTS_DIR
 db=$(make -pn 2>/dev/null)
 images=$(printf '%s\n' "$db" | awk -v want="$*" '
   BEGIN { n = split(want, w, " "); for (i = 1; i <= n; i++) t[w[i]] = 1 }
   /^[a-z0-9-]+:/ { tgt = $1; sub(":", "", tgt); if (tgt in t)
     for (i = 2; i <= NF; i++) if ($i ~ /-image$/) print $i }' | sort -u)
-make -s image play-image $images >"$LOGDIR/images.log" 2>&1 \
+# D5 (SWEEP-PLAYSPLIT): every DIRECT build/ prerequisite of a requested
+# gate is built here too, in the pre-build, so that the next shared file a gate
+# adds (the way build/forktest.po is shared by check-fork and check-wait)
+# is built ONCE before the pool starts instead of by whichever lanes
+# reach it first. Make resolves it, so a file built by an implicit rule
+# (which shows no recipe in `make -pn`) is covered. The ONE filter
+# (review 1 S2, narrowed in review 2): a file whose recipe runs a
+# check_X.py that a REQUESTED gate also runs is a gate artifact, laned by
+# the section-5 analysis below, and is left to its lane; a recipe
+# running a script no requested gate runs gets no lane, so it is
+# pre-built here. DIRECT only, never
+# recursive: the parked self-host image cluster does not build standalone
+# (sec 1). Prerequisites after a `|` are order-only and are skipped.
+direct=$(printf '%s\n' "$db" | python3 -c '
+import os, re, sys
+sys.path.insert(0, os.environ["SWEEP_SCRIPTS_DIR"])
+import sweep_rules
+want = set(sys.argv[1].split())
+rules = {}; cur = None
+db_lines = sys.stdin.read().splitlines(True)
+for line in db_lines:
+    if line.startswith("\t") and cur:
+        rules[cur][1].append(line)
+    elif line.startswith("#"):
+        continue
+    elif re.match(r"^[A-Za-z0-9_./$()-]+:", line):
+        cur, _, rest = line.partition(":")
+        if cur in rules: rules[cur][0].extend(rest.split())
+        else: rules[cur] = [rest.split(), []]
+    else:
+        cur = None
+# SWEEP-FAST F1: a file built by a GROUPED PATTERN rule has its recipe under
+# the pattern; give the explicit entry that recipe (scripts/sweep_rules.py).
+sweep_rules.fill(rules, db_lines)
+out = set()
+# the scripts the requested gates themselves run (what section 5 keys on)
+gate_scripts = set()
+for g in want:
+    gate_scripts.update(re.findall(r"check_[a-z0-9_]+\.py",
+                                   "".join(rules.get(g, [[], []])[1])))
+for g in want:
+    for w in rules.get(g, [[], []])[0]:
+        if w == "|": break
+        if not w.startswith("build/"): continue
+        # S2: a file whose rule RUNS a script that a requested gate also
+        # runs (rtlib.rel with check-rel, the ascore objects with the
+        # ascore gates) is a gate artifact: slow, emulator-backed, and
+        # laned by the section-5 analysis below. Not for the serial
+        # pre-build. Any other check_*.py has NO lane, so it is built here.
+        ran = set(re.findall(r"check_[a-z0-9_]+\.py",
+                             "".join(rules.get(w, [[], []])[1])))
+        if ran & gate_scripts:
+            continue
+        out.add(w)
+print("\n".join(sorted(out)))
+' "$*")
+prebuild_start=$(date +%s)
+# SWEEP-FAST F1: the pre-build runs at -j$PREBUILD_J. The closure was made
+# -j-safe rule by rule (docs/SWEEP-FAST.md; the proof is
+# scripts/check_prebuild_j.py -- a once-only structural oracle, a byte
+# oracle, a rebuild matrix; green at -j8, 2026-11-07 -- docs/SWEEP-FAST.md
+# sec 5). PREBUILD_J=1 is the old serial build.
+# PREBUILD_MAKE_ARGS and SWEEP_PREBUILD_ONLY are the oracle's hooks: extra
+# make arguments (the tracing SHELL=), and stop after the pre-build
+# (SWEEP_PREBUILD_ONLY=list: stop BEFORE it, having written the target
+# list to $LOGDIR/prebuild.targets).
+PREBUILD_J="${PREBUILD_J:-8}"
+printf '%s\n' image play-image $images $direct >"$LOGDIR/prebuild.targets"
+[ "${SWEEP_PREBUILD_ONLY:-}" = list ] && exit 0
+# shellcheck disable=SC2086
+make -s -j"$PREBUILD_J" ${PREBUILD_MAKE_ARGS:-} image play-image $images $direct >"$LOGDIR/images.log" 2>&1 \
   || { echo "image build failed:"; tail -5 "$LOGDIR/images.log"; exit 1; }
-# Partition: gates whose prerequisites name play-image -> serial lane.
-playgates=$(printf '%s\n' "$db" | awk -v want="$*" '
-  BEGIN { n = split(want, w, " "); for (i = 1; i <= n; i++) t[w[i]] = 1 }
-  /^[a-z0-9-]+:/ { tgt = $1; sub(":", "", tgt); if (tgt in t)
-    for (i = 2; i <= NF; i++) if ($i == "play-image") print tgt }' | sort -u | tr '\n' ' ')
+echo "sweep_par: pre-build $(( $(date +%s) - prebuild_start ))s at -j$PREBUILD_J ($(printf '%s
+' $direct | grep -c .) direct build/ prerequisites)" >&2
+[ -n "${SWEEP_PREBUILD_ONLY:-}" ] && exit 0
+# D1 (SWEEP-PLAYSPLIT): FREEZE the PHONY base images. play-image is
+# PHONY, so every dependent `make` rebuilt build/play.po (and full.po,
+# demo-*.po, which are built FROM it) under whatever was reading it. They
+# are built once, just above; from here to the end of the sweep the
+# builder recipes are no-ops (Makefile FROZEN_OR) and the sha256 of each
+# is checked at exit, on EVERY EXIT AFTER THE FREEZE IS ESTABLISHED (the
+# trap is installed the moment the hashes are recorded; a pre-build
+# failure, or SIGKILL, has no baseline to check against). Gates mount a frozen image only
+# copy-on-write or through a private copy: scripts/mcp_drive.py refuses
+# anything else while MAUX_SWEEP_FROZEN=1. NO chmod -- see
+# docs/SWEEP-PLAYSPLIT.md D1 for why a read-only image is no tripwire.
+freeze_exit() {
+  rc=$1
+  trap - EXIT
+  if ! python3 "$FREEZE_PY" verify "$FROZEN_LIST" >&2; then
+    echo "sweep_par: a frozen image CHANGED during the sweep -- that is a sweep FAILURE" >&2
+    exit 4
+  fi
+  exit "$rc"
+}
+FREEZE_PY="$(cd "$(dirname "$0")" && pwd)/sweep_freeze.py"
+FROZEN_LIST="$LOGDIR/frozen.sha256"
+rm -f "$FROZEN_LIST"
+frozen=$(python3 "$FREEZE_PY" record "$FROZEN_LIST" \
+  build/play.po build/full.po build/awk.po build/demo-*.po build/nas-selfmake.po) \
+  || { echo "sweep_par: cannot record the frozen images" >&2; exit 1; }
+if [ -n "$frozen" ]; then
+  export MAUX_SWEEP_FROZEN=1 MAUX_FROZEN_IMAGES="$frozen"
+  trap 'freeze_exit $?' EXIT
+fi
 # NOT named `GROUPS`: that is a bash SPECIAL variable holding the
 # caller's group IDs. Assigning to it is ignored and reading it back
 # gives the primary GID -- "20" (staff) on macOS -- so the default
@@ -162,14 +293,15 @@ playgates=$(printf '%s\n' "$db" | awk -v want="$*" '
 # after two sweeps in a row failed on different gates, each of
 # which passed standalone. The tripwire below had been reporting it
 # correctly and in an ignored warning.
-SWEEPGRP="${SWEEP_GROUPS:-check-ascore,check-ascore-process,check-ascore-warm check-proshim,check-mlival check-nas-librel,check-kledger check-nas-selfmake-image,check-nas-selfmake check-fork,check-wait}"
+SWEEPGRP="${SWEEP_GROUPS:-check-ascore,check-ascore-process,check-ascore-warm check-proshim,check-mlival check-nas-librel,check-kledger check-fork,check-wait check-dirtyram,check-mount,check-loop,check-bye}"
 # Union-find over gate-to-gate edges (make database) plus SWEEP_GROUPS
 # (python: sh has no arrays; the input is the target list in order).
 lanes=$(printf '%s\n' "$db" | python3 -c '
-import sys
+import os, sys
+sys.path.insert(0, os.environ["SWEEP_SCRIPTS_DIR"])
+import sweep_rules
 targets = sys.argv[1].split()
 groups = [g.split(",") for g in sys.argv[2].split()]
-playgates = set(sys.argv[3].split())
 tset = set(targets)
 parent = {t: t for t in targets}
 def find(x):
@@ -182,7 +314,8 @@ def union(a, b):
 import re
 rules = {}      # target -> (prereqs, recipe text)
 cur = None
-for line in sys.stdin:
+db_lines = sys.stdin.read().splitlines(True)
+for line in db_lines:
     if line.startswith("\t") and cur:
         rules[cur][1].append(line)
     elif line.startswith("#"):
@@ -192,6 +325,7 @@ for line in sys.stdin:
         rules.setdefault(cur, [rest.split(), []])
     else:
         cur = None
+sweep_rules.fill(rules, db_lines)   # SWEEP-FAST F1: grouped pattern recipes
 script_gates = {}   # scripts/check_X.py -> gates whose recipe runs it
 for g in targets:
     for l in rules.get(g, [[], []])[1]:
@@ -220,13 +354,9 @@ lane_of = {}
 for r, mem in lanes.items():
     for t in mem: lane_of[t] = r
 for t in targets: lane_of.setdefault(t, t)
-# One serial play.po lane -- and a GROUP that contains a play gate goes
-# there WHOLE. Assigning only the play gates used to tear declared
-# groups in half, which is what put two boots of one write-through
-# image in two lanes and made the tripwire below fire (2026-09-20).
-playroots = {find(t) for t in playgates if t in tset}
-for t in targets:
-    if find(t) in playroots: lane_of[t] = "PLAY"
+# (There used to be one serial PLAY lane here, holding every gate whose
+# prerequisites named play-image: 86 gates, 1,705 s, the whole sweep.
+# SWEEP-PLAYSPLIT retired it -- see header note 2.)
 def reach(t, seen):
     if t in seen: return seen
     seen.add(t)
@@ -250,9 +380,22 @@ for t, ls in sorted(builders.items()):
 # image must share a lane. A gate booting an image names it on its own
 # recipe line, so this catches the next pair before it flakes.
 booters = {}
+# The FROZEN images are exempt, and EXACTLY those: the realpaths this
+# run recorded after the pre-build (MAUX_FROZEN_IMAGES, written by
+# sweep_freeze.py) -- not a build/demo- prefix. Every gate that names one
+# mounts it copy-on-write or through a private copy, and
+# scripts/mcp_drive.py enforces that at the mount while the sweep runs.
+# A path that is NOT in the set (a demo image that did not exist when the
+# hashes were taken, a new shared .po) has no mount guard and no exit
+# hash, so two gates naming it must trip the tripwire below.
+frozen_real = {os.path.realpath(f) for f in
+               os.environ.get("MAUX_FROZEN_IMAGES", "").split(":") if f}
+varmap = {"$(PLAYIMAGE)": "build/play.po", "$(FULLIMAGE)": "build/full.po",
+          "$(NASSELFMAKEIMAGE)": "build/nas-selfmake.po"}
 for g in targets:
     for l in rules.get(g, [[], []])[1]:
         for m in re.findall(r"\$\([A-Z0-9_]*IMAGE[A-Z0-9_]*\)|build/[a-z0-9_-]+\.po", l):
+            if os.path.realpath(varmap.get(m, m)) in frozen_real: continue
             booters.setdefault(m, set()).add(g)
 for m, gs in sorted(booters.items()):
     ls = {lane_of[g] for g in gs}
@@ -260,35 +403,8 @@ for m, gs in sorted(booters.items()):
         print("sweep_par: WARNING: %s is booted by %s in %d lanes at once -- "
               "add them to SWEEP_GROUPS" % (m, ",".join(sorted(gs)), len(ls)),
               file=sys.stderr)
-' "$*" "$SWEEPGRP" "$playgates" 2>"$LOGDIR/lanes.warn")
+' "$*" "$SWEEPGRP" 2>"$LOGDIR/lanes.warn")
 cat "$LOGDIR/lanes.warn" >&2
-
-# A declared GROUP whose members include a play.po gate must move WHOLE
-# into the serial play lane. The loop below puts play gates in that lane
-# FIRST, which used to tear a group in half -- and the two halves then
-# booted a shared write-through image concurrently, which is exactly the
-# condition the python tripwire above reports. Measured 2026-09-20:
-# check-proshim and check-mlival both boot $(PROSHIMIMAGE), are grouped
-# for that reason, and were landing in two lanes anyway, flaking one or
-# both about half the time while every gate passed standalone.
-newlanes=""
-for g in $lanes; do
-  ghit=""
-  for m in $(printf '%s' "$g" | tr ',' ' '); do
-    case " $playgates " in *" $m "*) ghit=1 ;; esac
-  done
-  if [ -n "$ghit" ]; then
-    for m in $(printf '%s' "$g" | tr ',' ' '); do
-      case " $playgates " in
-        *" $m "*) ;;
-        *) playgates="$playgates $m" ;;
-      esac
-    done
-  else
-    newlanes="$newlanes $g"
-  fi
-done
-lanes="$newlanes"
 
 # AND THE TRIPWIRE IS NOW FATAL. It has been correct and ignored: a
 # warning printed into a 400-second sweep's output is not a gate, and
@@ -301,16 +417,34 @@ if grep -q 'WARNING:' "$LOGDIR/lanes.warn" 2>/dev/null; then
   exit 2
 fi
 lanegates=$(printf '%s\n' "$lanes" | tr ',\n' '  ')
-lane=""; pool=""
+# LONGEST FIRST (SWEEP-FAST F4). The pool is FIFO into J slots, so a long
+# gate that sits late in the request order starts late and ends the sweep.
+# check-nas-selfmake (one boot of the guest's own make over the whole native
+# world, ~430 s) used to be protected from that by its serial group, which
+# started at t=0; with the group gone it started wherever the request list
+# put it. And the first sweep without the group showed the rest of the
+# story: every ordinary gate was done by 527 s, and check-recorder (131 s),
+# started at 517 s, ended the sweep at 648 s. SWEEP_FIRST names the pool
+# gates to start first, longest first (durations from a sweep's own logs:
+# file birth to last write); any not in the request or already in a lane are
+# ignored. SWEEP_FIRST= (empty) restores request order.
+pool=""
+for f in ${SWEEP_FIRST-check-nas-selfmake check-modules check-recorder check-shedit check-liba-pins check-full}; do
+  for t in "$@"; do
+    [ "$t" = "$f" ] || continue
+    case " $lanegates " in *" $t "*) continue ;; esac
+    pool="$pool $t"
+  done
+done
 for t in "$@"; do
-  case " $playgates " in *" $t "*) lane="$lane $t"; continue ;; esac
   case " $lanegates " in *" $t "*) continue ;; esac
+  case " $pool " in *" $t "*) continue ;; esac
   pool="$pool $t"
 done
 start=$(date +%s)
 : >"$LOGDIR/sweep_par.out"
 # THE LAUNCH SET, and the contract on it (HYG-2, 2026-10-21): a gate
-# that never ran is no evidence. $lane, every member of $lanes and $pool
+# that never ran is no evidence. Every member of $lanes and $pool
 # are what the code below launches; each must report exactly one
 # "<gate> PASS|FAIL" line, and xargs and every lane subshell must exit 0.
 # Measured on the base: a 400-character CHECKLOGDIR made xargs die with
@@ -320,11 +454,9 @@ start=$(date +%s)
 # the xargs template, so that trigger is gone; the count check below is
 # for the next one (a lane subshell killed, a gate's make dying before
 # it echoes, xargs gone for a reason nobody has met yet).
-launched=$(printf '%s\n' $lane $(printf '%s' "$lanes" | tr ',\n' '  ') $pool)
+launched=$(printf '%s\n' $(printf '%s' "$lanes" | tr ',\n' '  ') $pool)
 export SWEEP_LOGDIR="$LOGDIR"
 run1() { if make -s "$1" >"$LOGDIR/$1.log" 2>&1; then echo "$1 PASS"; else echo "$1 FAIL"; fi; }
-( for t in $lane; do run1 "$t"; done ) >>"$LOGDIR/sweep_par.out" &
-lanepid=$!
 gpids=""
 for g in $lanes; do
   members=$(printf '%s' "$g" | tr ',' ' ')
@@ -337,12 +469,11 @@ printf '%s\n' $pool | xargs -P "$J" -I{} sh -c \
 xrc=$?
 bad=""
 [ "$xrc" -eq 0 ] || bad="$bad xargs(exit $xrc)"
-wait $lanepid || bad="$bad play-lane(exit $?)"
 for p in $gpids; do wait $p || bad="$bad lane-subshell-$p(exit $?)"; done
 cat "$LOGDIR/sweep_par.out"
 fail=$(grep -c ' FAIL$' "$LOGDIR/sweep_par.out")
 pass=$(grep -c ' PASS$' "$LOGDIR/sweep_par.out")
-echo "sweep_par: $pass PASS, $fail FAIL, $(( $(date +%s) - start ))s wall, $J lanes + 1 play.po lane ($(echo $lane | wc -w | tr -d ' ') gates)"
+echo "sweep_par: $pass PASS, $fail FAIL, $(( $(date +%s) - start ))s wall, $J lanes + $(printf '%s\n' $lanes | grep -c .) serial groups ($(printf '%s' "$lanes" | tr ',\n' '  ' | wc -w | tr -d ' ') gates)"
 # Reconcile against the launch set: every name exactly once, nothing
 # reported that was not launched, and the set is the one requested.
 printf '%s\n' $launched | sort >"$LOGDIR/sweep_par.launched"

@@ -25,6 +25,8 @@ START       stz   ZFLAG
             stz   SEGADR+1
             stz   SEGADR2
             stz   SEGADR2+1
+            stz   SEGADR3
+            stz   SEGADR3+1
             stz   SEGON
 *-- FLUSHZ writes -z's pending zeros from ZEROS; the arena is
 *-- bss and starts as whatever the bank held
@@ -187,7 +189,8 @@ START       stz   ZFLAG
             lda   HEXVAL
             ora   HEXVAL+1
             beq   :segoff
-*-- two runs only: a third nonzero -s has no cursor of its own
+*-- three runs only: a fourth nonzero -s has no cursor of
+*-- its own
 *-- and would mis-link every module after it
             lda   SEGADR
             ora   SEGADR+1
@@ -201,12 +204,22 @@ START       stz   ZFLAG
             jmp   :argnext
 :second     lda   SEGADR2
             ora   SEGADR2+1
-            bne   :sUSAGE
+            bne   :third
             lda   HEXVAL
             sta   SEGADR2
             lda   HEXVAL+1
             sta   SEGADR2+1
             lda   #2
+            sta   SEGON
+            jmp   :argnext
+:third      lda   SEGADR3
+            ora   SEGADR3+1
+            bne   :sUSAGE
+            lda   HEXVAL
+            sta   SEGADR3
+            lda   HEXVAL+1
+            sta   SEGADR3+1
+            lda   #3
             sta   SEGON
             jmp   :argnext
 :segoff     stz   SEGON

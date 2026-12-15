@@ -13,6 +13,7 @@ under `build/posix/`, and renders the table below to
 | suite | kind | what it measures | score | gaps |
 |---|---|---|---:|---|
 | `check-posixutil` | gate | 52 utilities -- cat cmp comm expr head grep mkdir pwd sleep true false (round one), wc tail uniq tr sort od find diff ls cp mv rm date touch du tee echo kill (round two), the `test`/`[` builtin (round three), `cut` (12 rows), `xargs` (16), `printf` (18), `basename` (6), `dirname` (5), `env` (8), `uuencode` (9), `uudecode` (10), `rmdir` (8), `tty` (3), `uname` (9), `cksum` (4), `paste` (6), `fold` (4), `expand` (4), `unexpand` (6), `nl` (11), `man` (6, two of them the not-applicable stub pages), `cal` (6), `strings` (9), `tsort` (7), `pr` (10), `pathchk` (6), `split` (4), `csplit` (9), `join` (10), and `patch` (12, round four); round five, 2026-09-17, retired 18 held-red rows rather than adding utilities -- `wc -m` and its multi-file totals, `tail -c`, `uniq -f`/`-s`, `od -j`/`-N`, `nl -l`, `date +format`, `cal`'s full-year layout, `touch -t`/`-r`, `kill -l`/`-s`, `du -k`, `tee -i`, `env`'s duplicate rule, `timeout`'s fractional seconds and `test`'s negative operands; round six, the same day, retired eight more -- `ls -d`/`-F`/`-s`/`-R`, `cp -p`/`-i`, `mv -i`/`-f` and `rm -i` -- each row keyed to a sentence of its XCU page; host binary as oracle, spec text where BSD/GNU deviate | **518/518** | 40 named rows, held red |
+| `check-posixawk` | gate | awk(1): 3 control rows equal the host awk, and 16 POSIX constructs awk refuses are held red (user functions, `getline`, `close`, `system`, output pipes, `rand`/`srand`, `exp` `log` `sin` `cos` `atan2`, a non-integral exponent, `ENVIRON`, `nextfile`, an empty `RS`, strings past 255 characters); each must stay a status-2 refusal naming the construct (docs/POSIX-GAPS.md sec 2) | **not yet measured** (3 controls of 19 rows once run on the box) | 16 named rows, held red |
 | `check-posixsed` | gate | sed(1) against the host sed, byte-exact, script and input as files | **138/138** | none |
 | `check-fowler` | report | the shared BRE engine against the AT&T (Fowler) and Spencer regex corpora | **109/109** | 28 regcomp-error rows fail safe, unscored; 75 rows skipped (newline, 8-bit, mode flags) |
 | `check-posixex` | report | ex(1) against /usr/bin/ex | **53/53** | none -- against the MAC's ex; see the note below |
@@ -55,13 +56,15 @@ boundary and nowhere else. Diagnostic wording is never compared: the
 spec leaves it unspecified almost everywhere. Nothing is ever captured
 from a maux run and pasted back as an expectation.
 
-The regex engine is one engine: `src/liba/regex.s` serves ed, ex, vi,
+The BRE engine is one engine: `src/liba/regex.s` serves ed, ex, vi,
 grep, sed and more, so the Fowler/Spencer score is the score for all of
-them.
+them. `egrep` (and so `grep -E`) and awk's patterns are ERE and use
+their own engines; `egrep` has its own gates (`check-egrep` runs the
+Fowler and Spencer ERE rows).
 
 ## The named gaps, and why each is a gap
 
-### check-posixutil (66)
+### check-posixutil (65)
 
 | row | why |
 |---|---|
@@ -70,10 +73,6 @@ them.
 | `expr :` | the regex-match operator is outside expr's grammar by its own header |
 | `expr ( )` | no parenthesis level in the grammar |
 | `head -c` | head counts lines only |
-| `grep -E` | ERE is out by ruling: BRE only (docs/ANACHRONISMS.md, operator 2026-09-11) |
-| `grep -F` | fixed-string mode not implemented |
-| `grep -f FILE` | pattern file not implemented; one pattern per run |
-| `grep -e A -e B` | a second `-e` is refused loudly rather than silently last-one-wins |
 | `mkdir -m` | ProDOS has no mode; the flag has no meaning here |
 
 Round two (2026-09-14, 41 rows) added the option gaps docs/POSIX-GAPS.md
@@ -110,8 +109,8 @@ disagrees with the XCU text on both, so the spec is the oracle there).
 `printf` (ed133f0, 18 rows) conforms in every conversion this machine
 can represent -- `%d %i %o %u %x %X %c %s %%`, XSI `%b`, the flags,
 width, precision, format reuse, the `\ddd` escapes -- and holds four
-gaps that it cannot: `%e %f %g %a` need floating point, which the
-machine does not have. `basename`, `dirname` and `env` (8953ff5, 19
+gaps that it cannot: `%e %f %g %a` need a floating-point engine, which
+`printf` does not link (only awk loads one, Apple's SANE). `basename`, `dirname` and `env` (8953ff5, 19
 rows) landed together: the two path tools are pure text arithmetic
 host-oracled against BSD, and `env` proves the child receives the
 merged environment by spawning `env` itself; its one gap is a

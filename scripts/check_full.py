@@ -10,6 +10,10 @@ and asserts:
      the builder or with a2til (prodos_audit.py): every directory field
      at 65,535 blocks, the 16-block bitmap against the walk, the boot
      blocks equal to play.po's. Host-side and fast, so it runs first.
+  0a. /usr/lib/SANE on the disk is Apple's FP6502 as staged (6,144 B, type
+     $06, aux $E000, sha256 == sane_stage.OUT_SHA256), read-only; its own
+     teeth (a byte changed, the wrong aux type, no SANE) run first. Moved
+     here from check-awknum's P0, which read this image on the side.
   1. BOOT to a shell prompt on the fast backend; the cycles to the prompt
      are measured against play.po's, boot code for boot code, and
      printed. A 65,535-block volume has a 16-block bitmap; this is where
@@ -57,6 +61,11 @@ from mcp_drive import MCPClient, SUPERVISOR, ROMS_DIR     # noqa: E402
 from pt_f40 import (PT_F40_ADDR, PT_F40B_ADDR,             # noqa: E402
                     PT_F40_MAG1, PT_F40_MAG2)
 import prodos_audit                                        # noqa: E402
+import sane_stage                                          # noqa: E402
+
+sys.path.insert(0, os.path.expanduser(os.environ.get('A2TIL', '~/src/a2til')))
+from a2til import prodos                                   # noqa: E402
+import vpath                                               # noqa: E402,F401  (docs/VROOT.md)
 
 PLAY = os.path.join(ROOT, 'build', 'play.po')
 PROMPT = re.compile(r'\$( \$)*$')
@@ -70,6 +79,70 @@ BOOT_SLACK = 1.10
 #: `make -n` over the staged world, in cycles (measured ~1.04 billion)
 MAKE_N_LIMIT = 4_000_000_000
 RESULT_NAME = 'RESULT'
+
+
+def sane_problem(path):
+    """Row 0a: /usr/lib/SANE on the image at `path` is Apple's FP6502 as
+    staged: 6,144 B, ProDOS type $06, aux $E000, sha256 == sane_stage's.
+    Read-only, host-side.  None when right, else why not.  (This row used to
+    be check-awknum's P0, which read build/full.po "if built"; a long gate
+    must not read a frozen image on the side, and the release disk carrying
+    the engine is this gate's subject.)"""
+    import hashlib
+    try:
+        vol = prodos.mount(path, replace=True, readonly=True)
+    except Exception as e:  # noqa: BLE001
+        return 'cannot mount %s: %s' % (path, e)
+    try:
+        try:
+            data = prodos.read('/mnt/%s/USR/LIB/SANE' % vol)
+            ent = [e for e in prodos.scandir('/mnt/%s/USR/LIB' % vol)
+                   if e.name.upper() == 'SANE'][0]
+        except Exception as e:  # noqa: BLE001
+            return '/usr/lib/SANE cannot be read: %s' % e
+    finally:
+        prodos.unmount(vol)
+    if len(data) != sane_stage.OUT_LEN:
+        return '/usr/lib/SANE is %d B, want %d' % (len(data), sane_stage.OUT_LEN)
+    if ent.type != 0x06 or ent.aux_type != 0xE000:
+        return '/usr/lib/SANE is type $%02X aux $%04X, want $06 / $E000' % (
+            ent.type, ent.aux_type)
+    if hashlib.sha256(data).hexdigest() != sane_stage.OUT_SHA256:
+        return '/usr/lib/SANE is not the staged FP6502 image (sha256 differs)'
+    return None
+
+
+def sane_selftest():
+    """The row's own teeth: a small image with SANE right is clean; with a
+    byte changed, the wrong aux type, or no SANE at all, it is reported."""
+    import tempfile
+    good = open(os.path.join(ROOT, 'build', 'SANE.bin'), 'rb').read()
+    bad = []
+    with tempfile.TemporaryDirectory(prefix='maux-checkfull.') as d:
+        def make(name, data, aux=0xE000):
+            img = os.path.join(d, name)
+            prodos.create(img, name='SANET', blocks=280)
+            vol = prodos.mount(img, replace=True)
+            try:
+                prodos.mkdir('/mnt/%s/USR' % vol)
+                prodos.mkdir('/mnt/%s/USR/LIB' % vol)
+                if data is not None:
+                    prodos.write('/mnt/%s/USR/LIB/SANE' % vol, data,
+                                 file_type=0x06, aux_type=aux, overwrite=True)
+            finally:
+                prodos.unmount(vol)
+            return img
+        flipped = bytearray(good)
+        flipped[100] ^= 1
+        for label, img, want_bad in (
+                ('control: SANE as staged', make('ok.po', good), False),
+                ('a byte of SANE changed', make('flip.po', bytes(flipped)), True),
+                ('SANE with the wrong aux type', make('aux.po', good, 0x0800), True),
+                ('no SANE on the disk', make('none.po', None), True)):
+            got = sane_problem(img)
+            if bool(got) != want_bad:
+                bad.append('sane row: %s: %s' % (label, got or 'reported clean'))
+    return bad
 
 
 def derive_roster():
@@ -223,6 +296,33 @@ def row_hello(s, failures):
         return
     print('[check-full] hello: nas -> ld -L /usr/lib -l a -> run printed '
           '`hello, world` (all from the disk)')
+
+
+def row_awk(s, failures):
+    """awk from the disk alone, in a real pipeline: the word frequencies of a shipped source
+    file, counted three ways that must agree -- awk reading the file, awk reading a pipe, and
+    the host-independent line count wc reports -- and a field extraction through `cut`-free awk
+    on `ls -l`.  (The byte-for-byte differential is check-awk's; this is the shipped disk.)"""
+    s.run('cd /usr/src/examples/HELLO')
+    rows = s.run('wc -l hello.s')
+    m = re.search(r'(\d+)\s+hello\.s', '\n'.join(rows))
+    if not m:
+        fail(failures, f'awk: wc -l hello.s printed {rows[-3:]!r}')
+        return
+    want = m.group(1)
+    rows = s.run("awk 'END { print NR }' hello.s")
+    if not any(r.strip() == want for r in rows):
+        fail(failures, f'awk: NR of hello.s is not {want}; screen {rows[-4:]!r}')
+        return
+    rows = s.run("cat hello.s | awk '{ n++; w += NF } END { print n, (w > 0) }'")
+    if not any(r.strip() == f'{want} 1' for r in rows):
+        fail(failures, f'awk: the cat | awk pipeline printed {rows[-4:]!r}, want "{want} 1"')
+        return
+    rows = s.run("ls -l | awk '$1 == \"BIN\" { n++ } END { print n + 0 }'")
+    if not any(r.strip().isdigit() for r in rows[-3:]):
+        fail(failures, f'awk: ls -l | awk printed {rows[-4:]!r}')
+        return
+    print(f'[check-full] awk: NR == wc -l ({want}) reading the file and a pipe; ls -l | awk counts BIN files')
 
 
 def row_stderr(s, failures):
@@ -412,11 +512,16 @@ def row_make_n(s, failures):
         fail(failures, f'make -n did not exit 0; screen {rows[-3:]!r}')
         return
     counts = {}
-    for key, pat in (('nas', 'BIN/NAS -o'), ('ld', 'BIN/LD'),
-                     ('kernel', 'MAUXPLAY.SYSTEM')):
-        rows = s.run(f'grep -c "{pat}" /tmp/MKN')
-        got = [r.strip() for r in rows if re.fullmatch(r'\d+', r.strip())]
-        counts[key] = int(got[-1]) if got else 0
+    # the kernel link is `ld ... -o MAUXPLAY.SYSTEM ...`, or, when the line
+    # is over sh's 31 words (KBANK), `ld @/usr/src/maux/LNK/Kplaytest`
+    for key, pats in (('nas', ('BIN/NAS -o',)), ('ld', ('BIN/LD',)),
+                      ('kernel', ('MAUXPLAY.SYSTEM', 'LNK/Kplaytest'))):
+        counts[key] = 0
+        for pat in pats:
+            rows = s.run(f'grep -c "{pat}" /tmp/MKN')
+            got = [r.strip() for r in rows
+                   if re.fullmatch(r'\d+', r.strip())]
+            counts[key] += int(got[-1]) if got else 0
     import json
     with open(os.path.join(ROOT, 'build', 'full-plan.json')) as fh:
         plan = json.load(fh)
@@ -443,6 +548,8 @@ def main():
     # the audit's own teeth first: it must SEE a corrupted copy
     for p in prodos_audit.selftest(disk):
         fail(failures, p)
+    for p in sane_selftest():
+        fail(failures, p)
     if failures:
         return report(failures)
     problems = prodos_audit.audit(disk, ref_boot=boot)
@@ -451,6 +558,12 @@ def main():
         for p in problems[:20]:
             fail(failures, f'image audit: {p}')
         return report(failures)
+    why = sane_problem(disk)
+    if why:
+        fail(failures, f'0a SANE on the release disk: {why}')
+        return report(failures)
+    print(f'[check-full] 0a /usr/lib/SANE on full.po: {sane_stage.OUT_LEN} B, '
+          f'type $06, aux $E000, sha256 == sane_stage (read-only)')
     print(f'[check-full] image audit (raw bytes, independent reader): '
           f'clean -- {st["total"]} blocks, {st["used"]} used, '
           f'{st["free"]} free, {st["bitmap_blocks"]}-block bitmap')
@@ -470,7 +583,7 @@ def main():
             fail(failures, f'boot: full.po took {full_cyc:,} cycles to the '
                            f'prompt, {BOOT_SLACK:.2f}x play.po\'s {play_cyc:,}')
         s = Session(c)
-        for label, fn in (('roster', row_roster), ('hello', row_hello),
+        for label, fn in (('roster', row_roster), ('hello', row_hello), ('awk', row_awk),
                           ('stderr', row_stderr),
                           ('tenant', row_tenant),
                           ('makefiles', row_makefiles), ('demo', row_demo),

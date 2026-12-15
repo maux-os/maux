@@ -244,6 +244,13 @@ the soft page-2 reserve.
   most 15 processes (bank 1 plus the 14 on the list) although
   `PCB_COUNT` is 48. A 512K card fails silently: nothing at boot detects
   the missing banks (`learning:01M5BZT24FCGW28BWFR02TAJ12`).
+- **Store banks share the list (KBANK, play kernel only).** SYS_BSTORE
+  (27, docs/KBANK.md) takes banks from the SAME allocator
+  (`PRC_ALLC_BANK`) for a process's page store, tracked in
+  `KBS_OWNER`/`KBS_ORD`; they come back on RELEASE or at the reap
+  (`KBS_FREEALL` from `PRC_REAP_ONE`), by the raw push, never tagged for
+  lazy free. Every store bank is one process slot fewer. Other kernel
+  images answer syscall 27 with ERR_NOSYS.
 - **Designed, NOT shipped: a probed list.** Bank numbers are sparse and
   card-dependent on period cards, so the intended design is to probe at
   boot (FindBanks pattern, `src/kernel/bankprobe.s`, linked only by

@@ -1,0 +1,5 @@
+//
+// awk9.pla -- the module's main: run, and exit with its status.
+//
+return run()
+done
